@@ -67,7 +67,7 @@ export function useAuth() {
     try {
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo: `${window.location.origin}/`, skipBrowserRedirect: true },
+        options: { redirectTo: `${window.location.origin}/`, skipBrowserRedirect: true, queryParams: { prompt: 'select_account' } },
       })
       if (error || !data.url) throw new Error('Sign-in unavailable')
       window.location.assign(data.url)

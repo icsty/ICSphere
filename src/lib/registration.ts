@@ -33,6 +33,7 @@ export type Application = {
     reviewed_at: string | null;
     review_reason: string | null;
     document_path?: string;
+    manual_submission_id?: string | null;
 };
 export type RegistrationAccount = {
     role: 'STUDENT' | 'ADMIN';

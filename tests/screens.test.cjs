@@ -70,14 +70,13 @@ test('onboarding and verification require sign-in outside previews', () => {
   }
 })
 
-test('applicant layout exposes registration and status without academic navigation', () => {
-  const html = renderToStaticMarkup(createElement(ApplicantLayout, { auth, path: '/onboarding', preview: false }, createElement(StudentScreen, { path: '/onboarding', auth, preview: false })))
-  assert.match(html, /Complete your student registration/)
-  assert.match(html, /href="\/verification"/)
-  assert.doesNotMatch(html, /href="\/(?:dashboard|schedule|announcements|enrollment|resources|profile)"/)
-  assert.doesNotMatch(html, /Academic workspace|Student workspace|workspace-sidebar|Document upload not yet available/)
-  assert.match(html, /<dt>Google account<\/dt><dd>/)
-  assert.match(html, /<dt>Program<\/dt><dd>/)
+test('student applicant screens render without navigation tabs and keep sign-out', () => {
+  const signedIn = { ...auth, session: { user: { email: '2020-000001@rtu.edu.ph' } } }
+  for (const path of ['/onboarding', '/verification']) {
+    const html = renderToStaticMarkup(createElement(ApplicantLayout, { auth: signedIn, path, preview: false }, createElement(StudentScreen, { path, auth: signedIn, preview: false })))
+    assert.match(html, /Sign out/)
+    assert.doesNotMatch(html, /<nav|workspace-sidebar/)
+  }
 })
 
 test('clean pathname routes support direct links and trailing slashes', () => {
@@ -92,18 +91,16 @@ test('student registration blocks accounts outside the supplied institutional em
     auth: { ...auth, session: { user: { email: 'student@example.com' } } }, preview: false,
   }))
   assert.match(html, /Use your RTU student account/)
-  assert.doesNotMatch(html, /id="student-name"|id="student-number"/)
+  assert.doesNotMatch(html, /registration-panel|Scan your registration form|Opening the scanner/)
 })
 
-test('institutional accounts see the registration fields and the actual program code', () => {
+test('institutional accounts open the scanner without a personal-details step', () => {
   const html = renderToStaticMarkup(createElement(Onboarding, {
     auth: { ...auth, session: { user: { email: '2020-000001@rtu.edu.ph' } } }, preview: false,
   }))
-  for (const field of ['lastName','firstName','middleName','suffix']) assert.match(html, new RegExp(`id="student-${field}"`))
-  assert.doesNotMatch(html, /id="student-name"/)
-  assert.match(html, /id="student-number"/)
-  assert.match(html, /BSINFOTECH/)
-  assert.doesNotMatch(html, /type="file"|Application submitted|Application approved/)
+  assert.match(html, /<h1>Scan your registration form<\/h1>/)
+  assert.match(html, /Opening the scanner/)
+  assert.doesNotMatch(html, /<form|registration-steps|Personal details|Google account|<dt>Program<\/dt>|BSINFOTECH|Continue to scanner|Application submitted|Application approved/)
 })
 
 test('navigation uses browser history and emits route updates without fragments', () => {

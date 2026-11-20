@@ -6,7 +6,7 @@ Local environment files, Node modules, build output, browser screenshots, and Su
 
 Only Supabase project `crzgazzspwarsbjvtfsl` is authorized. Its application schema and private storage were applied on 2026-11-08. The designated contact account has administrator access. Database state is remote and is not copied by Git. Never rerun historical migrations or reset the shared database to set up a clone.
 
-Automatic document processing has been removed. Existing application status/review and approved access remain. New uploads/submissions are paused; personal details on onboarding are unsaved. The next workflow decision is manual document review or another explicitly chosen processing approach. Implement it with a forward migration and real persistence, without fabricated screening results.
+The browser scanner replaces the former COR upload for new applicants. Photos and OCR results remain on-device. Existing application status and administrator review remain available. Student access still requires trusted approval.
 
 Run build, lint, and tests after cloning. Browser tests use a mocked API and synthetic records. A complete real login/upload/approval transaction has not been exercised in production; use isolated staging for persistence and concurrency checks.
 

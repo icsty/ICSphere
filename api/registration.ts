@@ -1,27 +1,29 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createClient } from '@supabase/supabase-js';
-import { validateInstitutionalEmail } from '../src/lib/registrationValidation.ts';
+import { validateAcademic } from '../src/lib/registration.ts';
+import { RTU_PROGRAM_CODE, validateInstitutionalEmail } from '../src/lib/registrationValidation.ts';
 export const config = { maxDuration: 60 };
 export type RegistrationRequest = IncomingMessage & {
     body?: unknown;
 };
 const projectUrl = 'https://crzgazzspwarsbjvtfsl.supabase.co';
 const bucket = 'registration-documents';
+const maxReviewRequestBytes = 128 * 1024;
 class RequestError extends Error {
     status: number;
     constructor(status: number, message: string) { super(message); this.status = status; }
 }
 async function body(request: RegistrationRequest): Promise<Record<string, unknown>> {
-    if (Number(request.headers['content-length']) > 4300000)
-        throw new RequestError(413, 'Choose a document up to 3 MB.');
+    if (Number(request.headers['content-length']) > maxReviewRequestBytes)
+        throw new RequestError(413, 'The registration request is too large.');
     let value = request.body;
     if (value === undefined) {
         const chunks: Buffer[] = [];
         let size = 0;
         for await (const chunk of request) {
             size += Buffer.byteLength(chunk);
-            if (size > 4300000)
-                throw new RequestError(413, 'Choose a document up to 3 MB.');
+            if (size > maxReviewRequestBytes)
+                throw new RequestError(413, 'The registration request is too large.');
             chunks.push(Buffer.from(chunk));
         }
         value = Buffer.concat(chunks).toString('utf8');
@@ -76,8 +78,8 @@ export default async function handler(request: RegistrationRequest, response: Se
         if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || ''))
             throw new RequestError(415, 'Send a JSON request.');
         const input = await body(request);
-        if (input.action === 'screen' || input.action === 'submit') {
-            throw new RequestError(409, 'New registration submissions are paused while document processing is updated. Existing applications can still be reviewed.');
+        if (input.action === 'screen' || input.action === 'submit' || input.action === 'submit-manual') {
+            throw new RequestError(409, 'Registration form images stay on your device. Use the registration scanner.');
         }
         if (['queue', 'detail', 'review'].includes(String(input.action))) {
             if (!admin || !account)
@@ -97,7 +99,7 @@ export default async function handler(request: RegistrationRequest, response: Se
                 const result = await database.from('registration_applications').select('*').eq('id', input.id).single();
                 if (result.error)
                     throw new RequestError(404, 'Application not found.');
-                const document = await database.storage.from(bucket).createSignedUrl(result.data.document_path, 120);
+                const document = await database.storage.from(bucket).createSignedUrl(result.data.document_path, 120, { download: true });
                 if (document.error)
                     throw new RequestError(503, 'The registration document could not be opened.');
                 return send(200, { application: result.data, documentUrl: document.data.signedUrl });
@@ -108,15 +110,27 @@ export default async function handler(request: RegistrationRequest, response: Se
             // oxlint-disable-next-line no-control-regex -- Reject hidden control characters in review text.
             if (reason.length > 1000 || /[<>\u0000-\u001f]/u.test(reason) || (input.decision !== 'approved' && reason.length < 5))
                 throw new RequestError(400, 'Provide a clear reason (5–1000 characters) for rejection or deactivation.');
+            let reviewDetails = {};
             if (input.decision === 'approved') {
-                const application = await database.from('registration_applications').select('document_path').eq('id', input.id).single();
+                const application = await database.from('registration_applications').select('document_path,manual_submission_id,personal').eq('id', input.id).single();
                 if (application.error)
                     throw new RequestError(404, 'Application not found.');
+                if (application.data.manual_submission_id) {
+                    const studentNumber = typeof input.corStudentNumber === 'string' ? input.corStudentNumber.trim() : '';
+                    const programCode = typeof input.corProgramCode === 'string' ? input.corProgramCode.trim().toUpperCase() : '';
+                    if (studentNumber !== application.data.personal.studentNumber || programCode !== RTU_PROGRAM_CODE)
+                        throw new RequestError(400, 'Enter the matching student number and BSIT program code printed on the COR.');
+                    try {
+                        reviewDetails = { p_evidence: { studentNumber, programCode }, p_academic: validateAcademic(input.academic) };
+                    } catch (error) {
+                        throw new RequestError(400, error instanceof Error ? error.message : 'Check the academic details.');
+                    }
+                }
                 const document = await database.storage.from(bucket).download(application.data.document_path);
                 if (document.error || !document.data?.size)
                     throw new RequestError(503, 'Approval requires an accessible original registration document.');
             }
-            const result = await database.rpc('registration_review', { p_admin: user.id, p_id: input.id, p_version: input.version, p_decision: input.decision, p_reason: reason || null });
+            const result = await database.rpc('registration_review', { p_admin: user.id, p_id: input.id, p_version: input.version, p_decision: input.decision, p_reason: reason || null, ...reviewDetails });
             if (result.error)
                 throw new RequestError(409, 'The application changed or cannot receive this decision. Reload it before reviewing again.');
             return send(200, { application: result.data });

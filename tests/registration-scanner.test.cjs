@@ -1,0 +1,644 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const ts = require('typescript')
+
+function load(file, overrides = {}) {
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText
+  const exported = {}
+  vm.runInNewContext(code, { exports: exported, require: name => overrides[name] ?? load(path.resolve(path.dirname(file), name)) })
+  return exported
+}
+
+const { validateForm, fuzzyMatch, editDistance, formatStudentName, parseMeetingSchedule, reviewMeetingSchedule } = load('src/lib/scanner/registrationForm.ts')
+const { rules } = load('src/lib/scanner/registrationFormRules.ts')
+
+function fixture() {
+  const lines = []
+  function row(y, boxes) {
+    for (const [x, text] of boxes) {
+      const width = Math.max(10, text.length * 7)
+      // Introduce a slight image tilt, with the same slope on both edges.
+      const left = y + x * 0.023
+      const right = y + (x + width) * 0.023
+      lines.push({ text, score: 0.96, poly: [[x, left], [x + width, right], [x + width, right + 14], [x, left + 14]] })
+    }
+  }
+  row(20, [[255, 'RIZAL TECHNOLOGICAL UNIVERSlTY']])
+  row(47, [[270, 'REGISTRATION/ASSESSMENT FORM']])
+  row(95, [[65, 'Student Number'], [250, '2026-000011'], [750, 'School Year-Semester'], [920, '2026-1S']])
+  row(120, [[65, 'Student Name'], [250, 'SAMPLE , ROBIN LEE'], [750, 'Total No. of Units'], [920, '6.00']])
+  row(145, [[65, 'Gender'], [250, 'Female']])
+  row(170, [[65, 'Course Number: ICS-01']])
+  row(195, [[65, 'Course Code:'], [150, 'Description'], [225, '1'], [250, 'BSINFOTECH:Bachelor of Science in Information Technology']])
+  row(240, [[65, 'Subject Code'], [180, 'Subject Description'], [500, 'Unit(s)'], [555, 'Section Code'], [720, 'Schedule'], [900, 'Classroom']])
+  row(265, [[65, 'ITP310L'], [180, 'Synthetic Networking Laboratory'], [512, '3.00'], [561, 'ICS-01-501A'], [726, 'M 07:30a - 09:00a'], [905, 'E206']])
+  row(291, [[726, 'H 07:30a - 09:00a'], [905, 'PCOMP LAB-L']])
+  row(317, [[65, 'GE-ELEC14'], [180, 'Synthetic elective'], [511, '3.OO'], [561, 'ICS-O1-5O1A'], [726, 'N/A N/A - N/A'], [905, 'N/A']])
+  row(345, [[65, 'Miscellaneous Fee'], [350, 'Assessment Details']])
+  row(365, [[65, 'GE08'], [180, 'Fake financial detail'], [511, '3.00'], [561, 'ICS-01-501A']])
+  return lines
+}
+
+function referenceFixture(year = 2026) {
+  const box = (x, y, text) => {
+    const right = x + text.length * 9
+    return { text, score: 0.95, poly: [[x, y], [right, y], [right, y + 18], [x, y + 18]] }
+  }
+  const rows = [
+    [125, [[550, 'RIZAL TECHNOLOGICAL UNIVERSITY']]],
+    [160, [[660, 'REGISTRATION/ASSESSMENT FORM']]],
+    [260, [[140, 'Student'], [225, 'Number'], [460, '2026-000011'], [1150, 'School Year Semester'], [1460, String(year)], [1506, '-'], [1525, '1S']]],
+    [295, [[140, 'Student Name'], [460, 'SAMPLE, ROBIN LEE'], [1150, 'Total No. of Units'], [1460, '24.00']]],
+    [325, [[140, 'Gender'], [460, 'Female']]],
+    [355, [[140, 'Course Number'], [460, 'ICS-01']]],
+    [390, [[140, 'Course Code: Description'], [460, 'BSINFOTECH:Bachelor of Science in Information Technology']]],
+    [470, rules.columns.map((label, i) => [[140, 300, 800, 885, 1105, 1400][i], label])],
+    [558, [[1110, 'H 07:30a - 09:00a'], [1405, 'N/A']]],
+    [1050, [[150, 'Miscellaneous Fee'], [600, 'Assessment Details']]],
+    [1080, [[150, 'TEST120'], [310, 'Excluded fee item'], [817, '3.00'], [900, 'ICS-01-501A']]],
+  ]
+  const subjects = [
+    ['GE-ELEC14', 3, 'M 07:30a - 09:00a', 'E403 ·'],
+    ['ITP310L', 1, 'S 09:30a - 12:30p', 'E206'],
+    ['ITP310', 2, 'S 07:30a - 09:30a', 'N/A'],
+    ['ITP311L', 1, 'T 09:00a - 12:00p', 'E208'],
+    ['ITP312', 2, 'M 03:30p - 05:30p', 'E407'],
+    ['GE08', 3, 'W 01:30p - 04:30p', 'E403'],
+    ['ITP313', 3, 'S 12:30p - 03:30p', 'E405'],
+    ['ITP311', 2, 'H 10:00a - 12:00p', 'N/A'],
+    ['ITP312L', 1, 'U 10:00a - 01:00p', 'PCOMP LAB-L'],
+    ['ITP314', 3, 'N/A N/A - N/A', 'N/A'],
+    ['ITP315', 3, 'M 12:30p - 03:30p', 'E405'],
+  ]
+  for (const [index, [code, units, schedule, room]] of subjects.entries()) {
+    const y = index === 0 ? 525 : 560 + index * 32
+    rows.push([y, [[150, code], [310, 'Synthetic subject ' + (index + 1)], [817, units.toFixed(2)], [900, 'ICS-01-501A'], [1110, schedule], [1405, room]]])
+  }
+  return rows.flatMap(([y, fields]) => fields.map(([x, value]) =>
+    box(x, value === '2026-000011' || value === '24.00' ? y + 13 : y, value)))
+}
+
+const checkPassed = (result, id) => result.checks.find(check => check.id === id)?.passed
+
+function firstSubjectUnits(lines, edit) {
+  return lines.flatMap(line => {
+    const [x, y] = line.poly[0]
+    return x === 817 && [525, 592, 624, 656].includes(y) ? edit(line, y) : [line]
+  })
+}
+
+function shiftReading(line, xOffset, yOffset) {
+  return { ...line, poly: line.poly.map(([x, y]) => [x + xOffset, y + yOffset]) }
+}
+
+test('subject units preserve 1.00, 2.00, 3.00, and a genuine 0.00', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => [{ ...line, text: y === 656 ? '0.00' : line.text }])
+    .map(line => line.text === '24.00' ? { ...line, text: '23.00' } : line)
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 4), row => [row.code.value, row.units.value]), [
+    ['GE-ELEC14', '3.00'], ['ITP310L', '1.00'], ['ITP310', '2.00'], ['ITP311L', '0.00'],
+  ])
+  assert.equal(checkPassed(result, 'subject-units'), true)
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('keeps a visible decimal when it is split into OCR boxes or separated by spaces', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => {
+    if (y === 525) {
+      return [[817, 8, '3'], [827, 4, '.'], [834, 8, 'O'], [844, 8, 'O']].map(([x, width, text]) => ({
+        ...line, text, poly: [[x, y], [x + width, y], [x + width, y + 18], [x, y + 18]],
+      }))
+    }
+    if (y === 592) return [{ ...line, text: '１．００' }]
+    if (y === 624) return [{ ...line, text: '2 . 00' }]
+    return [line]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 3), row => row.units.value), ['3.00', '1.00', '2.00'])
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('keeps the decimal and original confidence when OCR reads a comma or trailing period', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => {
+    if (y === 525) return [{ ...line, text: '3,00', score: 0.89 }]
+    if (y === 592) return [{ ...line, text: '1,000', score: 0.97 }]
+    if (y === 624) return [{ ...line, text: '2.00.', score: 0.86 }]
+    return [line]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 3), row =>
+    [row.units.value, row.units.confidence, row.review.includes('units')]), [
+    ['3.00', 0.89, false], ['1,000', 0.97, true], ['2.00', 0.86, false],
+  ])
+  assert.equal(checkPassed(result, 'units'), undefined)
+})
+
+test('assigns horizontally and vertically shifted unit boxes to their subject rows', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => {
+    if (y === 525) return [shiftReading(line, -35, 13)]
+    if (y === 592) return [shiftReading(line, 22, 12)]
+    if (y === 624) return [shiftReading(line, 0, -12)]
+    return [line]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 3), row => [row.code.value, row.units.value]), [
+    ['GE-ELEC14', '3.00'], ['ITP310L', '1.00'], ['ITP310', '2.00'],
+  ])
+  assert.equal(checkPassed(result, 'units'), true)
+  assert.equal(result.extracted.subjects[0].meetings.length, 2)
+})
+
+test('uses the neighboring cell baseline at a curved subject row with a nearby continuation', () => {
+  const lines = referenceFixture().map(line => {
+    const [x, y] = line.poly[0]
+    if (y === 525 && x === 817) return shiftReading(line, 0, 18)
+    if (y === 525 && x === 900) return shiftReading(line, 0, 8)
+    return line
+  })
+  const result = validateForm(lines, undefined, 2026)
+  const subject = result.extracted.subjects.find(row => row.code.value === 'GE-ELEC14')
+  assert.equal(subject.units.value, '3.00')
+  assert.equal(subject.units.confidence, 0.95)
+  assert.equal(subject.meetings.length, 2)
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('assigns Units from a detached right-side fragment while leaving its other fields for review', () => {
+  const lines = referenceFixture().map(line => {
+    const [x, y] = line.poly[0]
+    return y === 525 && x >= 817 ? shiftReading(line, 0, 17) : line
+  })
+  const result = validateForm(lines, undefined, 2026)
+  const subject = result.extracted.subjects[0]
+  assert.equal(subject.code.value, 'GE-ELEC14')
+  assert.equal(subject.units.value, '3.00')
+  assert.equal(subject.units.confidence, 0.95)
+  assert.equal(subject.review.includes('units'), false)
+  assert.equal(subject.section.value, '')
+  assert.equal(subject.meetings[0].schedule.value, '')
+  assert.equal(checkPassed(result, 'subjects'), false)
+  assert.equal(checkPassed(result, 'subject-units'), true)
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('keeps a missing Units reading blank when a detached fragment could belong to either subject', () => {
+  const lines = referenceFixture().map(line => {
+    const [x, y] = line.poly[0]
+    return y === 592 && x >= 817 ? shiftReading(line, 0, 16) : line
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.extracted.subjects[1].units.value, '')
+  assert.equal(result.extracted.subjects[1].review.includes('units'), true)
+  assert.equal(result.extracted.subjects[2].units.value, '2.00')
+  assert.equal(checkPassed(result, 'units'), undefined)
+})
+
+test('excludes stray digits that overlap the adjacent section cell from a subject Units reading', () => {
+  const lines = referenceFixture().flatMap(line => {
+    const [x, y] = line.poly[0]
+    if (y !== 525) return [line]
+    if (x === 900) return [shiftReading(line, -23, 0)]
+    if (x === 817) return [
+      line,
+      { ...line, text: '8', poly: [[881, y], [890, y], [890, y + 18], [881, y + 18]] },
+    ]
+    return [line]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.extracted.subjects[0].units.value, '3.00')
+  assert.equal(result.extracted.subjects[0].section.value, 'ICS-01-501A')
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('uses a merged Units box only when its suffix is a recognizable neighboring section', () => {
+  const lines = referenceFixture().flatMap(line => {
+    const [x, y] = line.poly[0]
+    if (x === 900 && [525, 624, 656].includes(y)) return []
+    if (x !== 817 || ![525, 624, 656].includes(y)) return [line]
+    const text = y === 525 ? '3.008ICS-01-501A.' : y === 624 ? '2.001CS-01-501A.' : '1.001UX-01-501A.'
+    return [{ ...line, text, score: 0.95, poly: [[x, y], [1040, y], [1040, y + 18], [x, y + 18]] }]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.extracted.subjects[0].units.value, '')
+  assert.equal(result.extracted.subjects[0].review.includes('units'), true)
+  assert.equal(result.extracted.subjects[2].units.value, '2.00')
+  assert.equal(result.extracted.subjects[2].units.confidence, 0.95)
+  assert.equal(result.extracted.subjects[2].section.value, '')
+  assert.equal(result.extracted.subjects[3].units.value, '')
+  assert.equal(result.extracted.subjects[3].review.includes('units'), true)
+})
+
+test('associates vertically shifted units when the Units heading is missing', () => {
+  const lines = referenceFixture().filter(line => line.text !== 'Unit(s)').map(line => {
+    const [x, y] = line.poly[0]
+    return x === 817 && y < 1000 ? shiftReading(line, 0, 13) : line
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 3), row => row.units.value), ['3.00', '1.00', '2.00'])
+  assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('keeps missing and ambiguous subject units for review without borrowing elsewhere', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => {
+    if (y === 525) return [
+      { ...line, text: '2026-000011' },
+      shiftReading(line, 0, 33), // A numeric reading on the meeting continuation.
+      shiftReading(line, 305, 0), // A numeric reading outside the Units column.
+    ]
+    if (y === 592) return [shiftReading(line, 0, 16)] // Between two subject rows.
+    return y === 624 ? [] : [line]
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 4), row => row.units.value), ['', '', '', '1.00'])
+  assert.ok(result.extracted.subjects.slice(0, 3).every(row => row.review.includes('units')))
+  assert.equal(checkPassed(result, 'subject-units'), false)
+  assert.equal(checkPassed(result, 'units'), undefined)
+})
+
+test('flags dropped decimal points and low-confidence figures without reconstructing them', () => {
+  const lines = firstSubjectUnits(referenceFixture(), (line, y) => {
+    if (y === 525) return [{ ...line, text: '300' }]
+    if (y === 592) return [{ ...line, text: '1 00' }]
+    if (y === 624) return [{ ...line, score: 0.55 }]
+    return [[817, 8, '1'], [851, 4, '.'], [858, 16, '00']].map(([x, width, text]) => ({
+      ...line, text, poly: [[x, y], [x + width, y], [x + width, y + 18], [x, y + 18]],
+    }))
+  })
+  const result = validateForm(lines, undefined, 2026)
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 4), row => row.units.value), ['300', '1 00', '2.00', '1 . 00'])
+  assert.ok(result.extracted.subjects.slice(0, 4).every(row => row.review.includes('units')))
+  assert.equal(checkPassed(result, 'subject-units'), false)
+  assert.equal(checkPassed(result, 'units'), undefined)
+  assert.equal(result.isValid, false)
+})
+
+test('synthetic tilted BSINFOTECH form passes, sums units, and stops at financial area', () => {
+  const result = validateForm(fixture(), '2026-000011', 2026)
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(result.confidence, 1)
+  assert.equal(result.extracted.term.value, '2026-1S')
+  assert.equal(result.extracted.studentName.confidence > 0.9, true)
+  assert.equal(result.checks.find(check => check.id === 'units').passed, true)
+  assert.equal(result.extracted.subjects.length, 2)
+  assert.equal(JSON.stringify(result).includes('financial detail'), false)
+})
+
+test('continuation rows attach meeting slots and N/A is unscheduled', () => {
+  const { subjects } = validateForm(fixture(), undefined, 2026).extracted
+  assert.equal(subjects[0].meetings.length, 2)
+  assert.equal(subjects[0].meetings[1].day, 'Thursday')
+  assert.equal(subjects[1].meetings[0].unscheduled, true)
+  assert.equal(subjects[1].units.value, '3.00')
+})
+
+test('RTU schedule codes H and U parse as Thursday and Sunday', () => {
+  const lines = fixture().map(line => line.text.startsWith('M 07:30a')
+    ? { ...line, text: 'U 07:30a - 09:00a' } : line)
+  const { subjects } = validateForm(lines, undefined, 2026).extracted
+  assert.equal(subjects[0].meetings[0].day, 'Sunday')
+  assert.equal(subjects[0].meetings[1].day, 'Thursday')
+})
+
+test('display names retain form order, initials, accents, and existing mixed case', () => {
+  assert.equal(formatStudentName(' CRUZ ,  ALEX A. '), 'Cruz, Alex A.')
+  assert.equal(formatStudentName('D’ÁNGELO-SANTOS, ANA B. III'), 'D’Ángelo-Santos, Ana B. III')
+  assert.equal(formatStudentName('McDonald, Alex A.'), 'McDonald, Alex A.')
+  assert.equal(formatStudentName('Cruz, Maria Vi'), 'Cruz, Maria Vi')
+  assert.equal(formatStudentName('cruz, alex a.'), 'Cruz, Alex A.')
+  assert.equal(formatStudentName('CRUZ ALEX A.'), 'Cruz Alex A.')
+})
+
+test('meeting display expands RTU day codes and preserves both AM and PM boundaries', () => {
+  for (const [code, day] of Object.entries(rules.dayLetters)) {
+    const meeting = parseMeetingSchedule(`${code} 11:30a – 01:00p`)
+    assert.equal(meeting?.day, day)
+    assert.equal(meeting?.time, '11:30 AM – 1:00 PM')
+  }
+  assert.equal(parseMeetingSchedule('M/H 07:30 AM - 09:00a.m.')?.day, 'Monday, Thursday')
+  assert.equal(parseMeetingSchedule('U 12:00a - 12:00p')?.time, '12:00 AM – 12:00 PM')
+  for (const invalid of ['R 8:30a - 9:00a', 'M 8:30 - 9:00a', 'N/A', 'MM 8:30a - 9:00a']) assert.equal(parseMeetingSchedule(invalid), null)
+})
+
+test('schedule edits compare full weekday names and AM/PM times with the scanned reading', () => {
+  const scanned = 'M/H 07:30a - 09:00a'
+  const equivalent = reviewMeetingSchedule(' Thursday and Monday: 7:30 AM – 9:00 AM ', scanned)
+  assert.equal(equivalent.needsReview, false)
+  assert.equal(equivalent.needsConfirmation, false)
+  assert.equal(reviewMeetingSchedule('Thu, Mon. 7:30 AM - 9:00 AM', scanned).needsReview, false)
+  for (const changed of ['Monday 7:30 AM - 9:00 AM', 'Monday and Thursday 7:45 AM - 9:00 AM', 'Monday and Thursday 7:30 PM - 9:00 PM', 'Unscheduled']) {
+    assert.equal(reviewMeetingSchedule(changed, scanned).needsReview, true)
+  }
+  assert.equal(reviewMeetingSchedule('Unscheduled', 'N/A N/A - N/A').needsReview, false)
+})
+
+test('an unreadable scan requires confirmation and malformed edits always need review', () => {
+  const unreadable = 'M 07:30 - 09:00a'
+  const correction = 'Monday 7:30 AM - 9:00 AM'
+  assert.equal(reviewMeetingSchedule(correction, unreadable).needsReview, true)
+  assert.equal(reviewMeetingSchedule(correction, unreadable, true).needsReview, false)
+  assert.equal(reviewMeetingSchedule('Monday 7:30 - 9:00 AM', unreadable, true).needsReview, true)
+})
+
+test('block section uses an explicit reading or corroborated rows and leaves mixed sections intact', () => {
+  const lines = fixture()
+  assert.equal(validateForm(lines, undefined, 2026).extracted.blockSection.value, 'ICS-01-501A')
+  const mixed = lines.map(line => line.text === 'ICS-O1-5O1A' ? { ...line, text: 'ICS-01-502B' } : line)
+  const mixedResult = validateForm(mixed, undefined, 2026)
+  assert.equal(mixedResult.isValid, true)
+  assert.equal(mixedResult.extracted.blockSection, undefined)
+  assert.equal(mixedResult.extracted.subjects[1].section.value, 'ICS-01-502B')
+  const labelled = { ...shiftReading(lines.find(line => line.text === 'Total No. of Units'), 0, 25), text: 'Block Section: ICS-01-503C' }
+  assert.equal(validateForm([...mixed, labelled], undefined, 2026).extracted.blockSection.value, 'ICS-01-503C')
+})
+
+test('missing header or another program is a hard failure', () => {
+  const wrongProgram = fixture().map(line => ({ ...line, text: line.text.replace('BSINFOTECH:', 'BSECE:') }))
+  assert.equal(validateForm(wrongProgram, undefined, 2026).isValid, false)
+  const wrongHeader = fixture().filter(line => !line.text.includes('TECHNOLOGICAL'))
+  assert.equal(validateForm(wrongHeader, undefined, 2026).isValid, false)
+  const fuzzyProgram = fixture().map(line => ({ ...line, text: line.text.replace('BSINFOTECH:', 'BSINF0TECH:') }))
+  assert.equal(validateForm(fuzzyProgram, undefined, 2026).isValid, true)
+})
+
+test('mismatched units reduce score and identity or low OCR confidence blocks an automatic match', () => {
+  const wrong = fixture().map(line => ({ ...line, text: line.text === '6.00' ? '8.00' : line.text }))
+  const result = validateForm(wrong, undefined, 2026)
+  assert.equal(result.isValid, false)
+  assert.equal(result.confidence, 0.82)
+  assert.equal(result.checks.find(check => check.id === 'units').passed, false)
+  const mismatch = validateForm(fixture(), '2026-000022', 2026)
+  assert.equal(mismatch.isValid, false)
+  assert.equal(mismatch.extracted.studentNumber.value, '2026-000011')
+  assert.match(mismatch.checks.find(check => check.id === 'identity').reason, /does not match/)
+  const uncertainNumber = fixture().map(line => line.text === '2026-000011' ? { ...line, score: 0.4 } : line)
+  assert.equal(checkPassed(validateForm(uncertainNumber, '2026-000011', 2026), 'identity'), false)
+  assert.equal(validateForm(fixture().map(line => ({ ...line, score: 0.2 })), undefined, 2026).isValid, false)
+  assert.equal(validateForm(fixture(), undefined, 2021).checks.find(check => check.id === 'term').passed, false)
+})
+
+test('field patterns and fuzzy keyword checks respect the expected form', () => {
+  assert.equal(editDistance('BSINF0TECH', 'BSINFOTECH'), 1)
+  assert.equal(fuzzyMatch('Reglstration / Assessment F0rm', rules.headers[1]), true)
+  assert.equal(fuzzyMatch('Assessment Details', rules.headers[1]), false)
+  for (const code of ['ITP310', 'ITP310L', 'GE08', 'GE-ELEC14']) assert.match(code, rules.patterns.subject)
+  for (const code of ['ICS-01-501A', 'ICS-02-12B']) assert.match(code, rules.patterns.section)
+  assert.match('SAMPLE, ROBIN LEE', rules.patterns.studentName)
+  assert.match('2026-SUM', rules.patterns.term)
+  assert.match('U 10:00a - 01:00p', rules.patterns.schedule)
+  assert.doesNotMatch('U 13:99a - 01:00p', rules.patterns.schedule)
+  assert.doesNotMatch('2026-1234', rules.patterns.studentNumber)
+})
+
+test('reference geometry recovers split and off-baseline metadata, 11 subjects, and 24 units', () => {
+  const result = validateForm(referenceFixture(), '2026-000011', 2026)
+  const { extracted } = result
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(extracted.studentNumber.value, '2026-000011')
+  assert.equal(extracted.schoolYear.value, '2026')
+  assert.equal(extracted.semester.value, '1S')
+  assert.equal(extracted.totalUnits.value, '24.00')
+  assert.equal(extracted.subjects.length, 11)
+  assert.equal(extracted.subjects.reduce((total, subject) => total + Number(subject.units.value), 0), 24)
+  assert.equal(extracted.subjects[0].meetings.length, 2)
+  assert.equal(extracted.subjects[0].meetings[0].classroom.value, 'E403')
+  assert.equal(extracted.subjects[0].meetings[1].classroom.value, 'N/A')
+  assert.equal(extracted.subjects[0].meetings[1].unscheduled, false)
+  assert.equal(extracted.subjects[9].meetings[0].unscheduled, true)
+  assert.ok(extracted.subjects.every(subject => subject.code.value !== 'TEST120'))
+})
+
+test('missing right-side labels do not contaminate the name or turn into a table mismatch', () => {
+  const lines = referenceFixture().filter(line => line.text !== 'Total No. of Units')
+  const result = validateForm(lines, '2026-000011', 2026)
+  assert.equal(result.extracted.studentName.value, 'SAMPLE, ROBIN LEE')
+  assert.equal(checkPassed(result, 'name'), true)
+  assert.equal(checkPassed(result, 'printed-units'), false)
+  assert.equal(checkPassed(result, 'units'), undefined)
+  assert.equal(result.isValid, false)
+})
+
+test('a missing table header does not hide metadata and a missing name comma or term blocks a match', () => {
+  const noTable = validateForm(referenceFixture().filter(line => !rules.columns.includes(line.text)), undefined, 2026)
+  assert.equal(noTable.extracted.studentNumber.value, '2026-000011')
+  assert.equal(noTable.extracted.totalUnits.value, '24.00')
+  assert.equal(noTable.extracted.subjects.length, 0)
+
+  const noComma = validateForm(referenceFixture().map(line => line.text === 'SAMPLE, ROBIN LEE' ? { ...line, text: 'SAMPLE ROBIN LEE' } : line), undefined, 2026)
+  assert.equal(noComma.extracted.studentName.value, 'SAMPLE ROBIN LEE')
+  assert.equal(checkPassed(noComma, 'name'), false)
+  assert.equal(noComma.isValid, false)
+
+  const noTerm = validateForm(referenceFixture().filter(line => !['School Year Semester', '2026', '-', '1S'].includes(line.text)), undefined, 2026)
+  assert.equal(checkPassed(noTerm, 'term'), false)
+  assert.equal(noTerm.isValid, false)
+})
+
+test('recovers one missing heading with repeated cell evidence and flags unreadable schedules', () => {
+  for (const heading of rules.columns) {
+    const result = validateForm(referenceFixture().filter(line => line.text !== heading), undefined, 2026)
+    assert.equal(result.isValid, true, 'Unrecovered heading: ' + heading)
+  }
+  const lines = referenceFixture().filter(line => line.text !== 'Unit(s)' && line.text !== 'M 07:30a - 09:00a')
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.equal(result.extracted.subjects[0].meetings[0].unscheduled, false)
+  assert.ok(result.extracted.subjects[0].meetings[0].review.includes('schedule'))
+  assert.equal(checkPassed(result, 'subjects'), false)
+  assert.equal(checkPassed(result, 'units'), true)
+  assert.equal(result.isValid, false)
+  const ambiguous = validateForm(lines.filter(line => line.poly[0][1] < 560), undefined, 2026)
+  assert.equal(ambiguous.extracted.subjects.length, 0)
+})
+
+test('recovers merged headings, curved rows, and uniquely corroborated metadata from degraded boxes', () => {
+  const lines = referenceFixture().flatMap(line => {
+    const [x, y] = line.poly[0]
+    if (['Student Name', 'Course Code: Description', 'School Year Semester', 'Total No. of Units', 'Section Code', '-', '1S'].includes(line.text)) return []
+    if (line.text === '2026') return [{ ...line, text: 'ScYeSames2026-1s' }]
+    if (y < 470 || y > 1000) return [line]
+    const shift = x < 290 ? 0 : x < 750 ? 6 : x < 1350 ? 22 : 17
+    const text = line.text === 'Unit(s)' ? 'Unitis!Section Code' : line.text === 'Schedule' ? 'Scheukie' : line.text
+    const addedWidth = line.text === 'Unit(s)' ? 116 : 0
+    const poly = line.poly.map(([a, b], index) => [a + ([1, 2].includes(index) ? addedWidth : 0), b + shift])
+    return [{ ...line, text, poly }]
+  })
+  const result = validateForm(lines, '2026-000011', 2026)
+  assert.equal(result.extracted.studentName.value, 'SAMPLE, ROBIN LEE')
+  assert.equal(result.extracted.term.value, '2026-1S')
+  assert.equal(result.extracted.totalUnits.value, '24.00')
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.equal(result.extracted.subjects[0].meetings.length, 2)
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+})
+
+test('metadata and full-table retries keep usable readings from the first pass', async () => {
+  const year = new Date().getFullYear()
+  const lines = referenceFixture(year)
+  const crops = []
+  const readings = [
+    lines.filter(line => line.poly[0][1] < 400 && line.poly[0][0] < 900),
+    lines.filter(line => line.poly[0][1] < 630 && line.text !== 'SAMPLE, ROBIN LEE'),
+    lines.filter(line => line.poly[0][1] < 470 && line.poly[0][0] < 1000)
+      .map(line => line.text === '2026-000011' ? { ...line, text: '2026-000012' } : line),
+    lines.map(line => ({
+      ...line, text: line.text.replace('SAMPLE, ROBIN LEE', 'OTHER, STUDENT').replace('M 07:30a', 'M07:30a'),
+    })),
+  ]
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': {
+      ImageQualityError: class extends Error {},
+      async prepareImage(_file, options) {
+        crops.push(options)
+        return { image: { data: new Uint8Array(4) }, pageWidth: 1762, pageHeight: 2047, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+      },
+    },
+    './engine.ts': { async recognize() { return readings.shift() } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011')
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(result.extracted.studentNumber.value, '2026-000011')
+  assert.equal(result.extracted.studentName.value, 'SAMPLE, ROBIN LEE')
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.equal(crops.length, 4)
+  assert.equal(crops[0].area, rules.image.identityArea)
+  assert.equal(crops[1].area, rules.image.defaultArea)
+  assert.equal(crops[2].area, rules.image.metadataArea)
+  assert.ok(crops[2].horizontal[1] < 1)
+  assert.equal(crops[3].area, 1)
+})
+
+test('stops on the first readable mismatched student number', async () => {
+  const wrongForm = fixture().map(line => line.text === '2026-000011' ? { ...line, text: '2026-000012' } : line)
+  const faintNumber = wrongForm.map(line => line.text === '2026-000012' ? { ...line, score: 0.4 } : line)
+  for (const readings of [[wrongForm], [faintNumber, wrongForm]]) {
+    const crops = []
+    const { scanRegistrationPhoto, StudentNumberMismatchError } = load('src/lib/scanner/scanPhoto.ts', {
+      './image.ts': { async prepareImage(_file, options) {
+        crops.push(options.area)
+        return { image: { data: new Uint8Array(4) }, pageWidth: 1000, pageHeight: 1400, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+      } },
+      './engine.ts': { async recognize() { return readings[crops.length - 1] } },
+    })
+    await assert.rejects(scanRegistrationPhoto({}, '2026-000011'), StudentNumberMismatchError)
+    assert.deepEqual(crops, [rules.image.identityArea, rules.image.defaultArea].slice(0, readings.length))
+  }
+})
+
+test('a student can retry if the form number stays unreadable', async () => {
+  const lines = fixture().map(line => line.text === '2026-000011' ? { ...line, score: 0.4 } : line)
+  const ImageQualityError = class extends Error {}
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { ImageQualityError, async prepareImage() {
+      return { image: { data: new Uint8Array(4) }, pageWidth: 1000, pageHeight: 1400, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+    } },
+    './engine.ts': { async recognize() { return lines } },
+  })
+  await assert.rejects(scanRegistrationPhoto({}, '2026-000011'), { message: /student number could not be read clearly/ })
+  const preview = await scanRegistrationPhoto({}, undefined)
+  assert.equal(preview.extracted.subjects.length, 2)
+})
+
+test('expands an otherwise valid scan to catch a last meeting below the first crop', async () => {
+  const form = referenceFixture(new Date().getFullYear())
+  const cropped = form.filter(line => line.poly[0][1] < 1050)
+  const schedule = { ...shiftReading(form.find(line => line.text === 'H 07:30a - 09:00a'), 0, 344), text: 'F 10:00a - 01:00p' }
+  const room = { ...shiftReading(form.find(line => line.text === 'N/A'), 0, 344), text: 'E407' }
+  const readings = [form, cropped, [...form, schedule, room]]
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage() { return { image: { data: new Uint8Array(4) }, pageWidth: 1762, pageHeight: 2047, x: 0, y: 0, scaleX: 1, scaleY: 1 } } },
+    './engine.ts': { async recognize() { return readings.shift() } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011')
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(result.extracted.subjects.at(-1).meetings.length, 2)
+  assert.equal(result.extracted.subjects.at(-1).meetings[1].day, 'Friday')
+})
+
+test('Units retries recover the three affected rows only from new, complete OCR readings', async () => {
+  const year = new Date().getFullYear()
+  const lines = referenceFixture(year)
+  const unitLine = y => lines.find(line => line.poly[0][0] === 817 && line.poly[0][1] === y)
+  const first = lines.flatMap(line => {
+    const [x, y] = line.poly[0]
+    if (x !== 817) return [line]
+    if ([525, 592, 656].includes(y)) return []
+    if (y === 880) return [{ ...line, text: '3.00B', score: 0.87 }]
+    if (y === 688) return [{ ...line, score: 0.57 }]
+    return [line]
+  })
+  const baseline = validateForm(first, undefined, year)
+  const find = (result, code) => result.extracted.subjects.find(row => row.code.value === code)
+  assert.equal(find(baseline, 'GE-ELEC14').units.value, '')
+  assert.equal(find(baseline, 'ITP311L').units.value, '')
+  assert.equal(find(baseline, 'ITP315').units.value, '3.008')
+  assert.equal(find(baseline, 'ITP315').units.confidence, 0.87)
+  assert.equal(find(baseline, 'ITP315').review.includes('units'), true)
+
+  const wider = [
+    ...first.map(line => line.text === 'M 07:30a - 09:00a' ? { ...line, text: 'W 07:30a - 09:00a' } : line),
+    { ...unitLine(525), score: 0.93 },
+  ]
+  const retry = [
+    { ...unitLine(656), score: 0.89 },
+    { ...unitLine(880), score: 0.91 },
+    { ...unitLine(624), text: '9.00' }, // An already usable reading stays as it was.
+    { ...unitLine(688), text: '3.00' }, // Conflicts with a readable, low-confidence value.
+    { ...unitLine(592), text: '1.008' }, // The scanner still has no usable reading here.
+    { ...unitLine(1080), text: '1.00' }, // A fee-area number is outside the retry region.
+  ]
+  const readings = [lines, first, wider, retry]
+  const crops = []
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': {
+      async prepareImage(_file, options) {
+        const pageWidth = 1762
+        const pageHeight = 2047
+        const x = Math.round((options.horizontal?.[0] ?? 0) * pageWidth)
+        const y = Math.round((options.top ?? 0) * pageHeight)
+        crops.push({ ...options, x, y })
+        return { image: { data: new Uint8Array(4) }, pageWidth, pageHeight, x, y, scaleX: 1, scaleY: 1 }
+      },
+    },
+    './engine.ts': {
+      async recognize() {
+        const { x, y } = crops.at(-1)
+        return readings.shift().map(line => shiftReading(line, -x, -y))
+      },
+    },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011')
+  assert.deepEqual(crops.map(crop => Boolean(crop.horizontal)), [true, false, false, true])
+  assert.ok(crops[3].top > 0 && crops[3].area < rules.image.defaultArea)
+  for (const [code, value, confidence] of [
+    ['GE-ELEC14', '3.00', 0.93], ['ITP311L', '1.00', 0.89], ['ITP315', '3.00', 0.91], ['ITP310', '2.00', 0.95],
+  ]) {
+    const subject = find(result, code)
+    assert.equal(subject.units.value, value)
+    assert.equal(subject.units.confidence, confidence)
+    assert.equal(subject.review.includes('units'), false)
+  }
+  assert.equal(find(result, 'GE-ELEC14').meetings[0].schedule.value, 'M 07:30a - 09:00a')
+  assert.equal(find(result, 'ITP310L').units.value, '')
+  assert.equal(find(result, 'ITP310L').review.includes('units'), true)
+  assert.equal(find(result, 'ITP312').units.value, '2.00')
+  assert.equal(find(result, 'ITP312').units.confidence, 0.57)
+  assert.equal(find(result, 'ITP312').review.includes('units'), true)
+})
+
+// Exercise the actual decoder in the pinned SDK bundle without maintaining a second decoder.
+test('SDK CTC decoder removes blanks, collapses repeats, and averages selected probabilities', () => {
+  const sdk = fs.readFileSync(path.join(__dirname, '../node_modules/@paddleocr/paddleocr-js/dist/index.mjs'), 'utf8')
+  const decoder = sdk.match(/^function decodeCTCSample\([\s\S]*?^}/m)?.[0]
+  assert.ok(decoder, 'Update the decoder contract test when upgrading PaddleOCR.js.')
+  const decode = vm.runInNewContext(decoder + '\ndecodeCTCSample')
+  const probabilities = [0.1, 0.8, 0.1, 0.1, 0.7, 0.2, 0.9, 0.05, 0.05, 0.1, 0.9, 0, 0.1, 0.2, 0.7]
+  const result = decode(probabilities, 0, 5, 3, ['A', 'B'])
+  assert.equal(result.text, 'AAB')
+  assert.ok(Math.abs(result.score - 0.8) < 1e-6)
+})

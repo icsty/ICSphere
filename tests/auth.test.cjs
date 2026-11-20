@@ -96,6 +96,7 @@ test('Google sign-in uses the current root and blocks duplicate clicks', async (
   const h = harness({ signIn: async options => {
     assert.equal(options.provider, 'google')
     assert.equal(options.options.redirectTo, 'http://localhost:5173/')
+    assert.equal(options.options.queryParams.prompt, 'select_account')
     return { data: { url: 'https://example.test/oauth' }, error: null }
   } })
   await Promise.all([h.auth.signIn(), h.auth.signIn()])

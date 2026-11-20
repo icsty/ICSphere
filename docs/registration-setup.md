@@ -1,28 +1,7 @@
-# Registration state after scanner removal
+﻿# Registration and the on-device scanner
 
-Automatic document scanning and extraction have been removed from active source, setup scripts, dependencies, local runtime/model files, and local environment configuration. No replacement processor has been introduced.
+New applicants sign in with their RTU Google account and can scan a Registration/Assessment Form locally. The browser checks whether the printed student number matches the number from the institutional email and whether the form shows the BSINFOTECH program code. See the README for model setup and testing. The scanner does not save results, submit an application, or activate an account.
 
-## What still works
+Existing applications retain their status screens and administrator review through the existing server workflow. Historical documents remain subject to private Storage access controls. The earlier manual-registration migration is not required for the scanner. The HTTP endpoint rejects former document submission actions.
 
-- Google OAuth, institutional-email validation, separate name fields, and immutable account identity.
-- Reading existing application status from the authorized Supabase project.
-- Administrator queues, private original-document links, decision reasons, version checks, and approve/reject/deactivate actions for existing applications.
-- Approved student access and display of previously saved academic details.
-
-## New applications
-
-New document uploads and submissions are paused until their replacement workflow is chosen and implemented. The onboarding page allows personal-detail validation, then explains this boundary. Those entries are not persisted. The API also rejects the former processing/submission actions, so bypassing the UI cannot create a false screening or application result.
-
-Manual administrator review can be introduced without automatic extraction, but it needs a reviewed, transactional submission function and corresponding frontend/API work. It must not mark an old screening record as passed to bypass the former requirement.
-
-## Database preservation
-
-The two SQL migrations in `supabase/migrations/` are applied history. They and the original SQL reference are retained unchanged, including legacy screening-related objects. Existing documents, applications, and review snapshots are not deleted. This cleanup performs no remote SQL and no schema reset.
-
-Before replacing new-application submission, inspect the authorized database, prepare a forward migration, and obtain approval before applying it. Do not edit previously applied migrations or test with production records.
-
-## Configuration
-
-Only the frontend-safe Supabase URL/key and server-only Supabase URL/key are needed; see the README. The server key must never be sent to the browser. Local environment values are not included in the repository and no example environment file should be created.
-
-The server and client continue to fail closed on missing credentials, invalid sessions, or failed status lookups. Existing records can contain original document data from earlier submissions; that data is preserved for review, not reprocessed.
+Any future change to enrollment and access must use independent trusted evidence. Verify the linked Supabase project before remote inspection and obtain approval before applying any schema change.

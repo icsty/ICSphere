@@ -29,7 +29,7 @@ function server(options={}){
   const calls=[]
   const user={id:'00000000-0000-4000-8000-000000000001',email,email_confirmed_at:'2026-01-01',identities:[{provider:'google'}],user_metadata:{role:'ADMIN'}}
   const application=options.application||null
-  const database={auth:{getUser:async token=>{calls.push(['auth',token]);return {data:{user:options.invalidSession ? null:user},error:options.invalidSession ? {}:null}}},from(table){const query={select(){return query},eq(){return query},order(){return query},range(){return query},update(value){calls.push(['update',table,value]);return query},async maybeSingle(){return {data:table==='users' ? options.account||null:table==='registration_applications' ? application:null,error:options.schemaError && table!=='users' ? {}:null}},async single(){return {data:table==='registration_applications' ? {...application,document_path:'private/test.png'}:{id:'test'},error:null}}};return query},rpc:async(name,args)=>{calls.push(['rpc',name,args]);return {data:{},error:null}},storage:{from(){return {upload:async()=>({error:null}),remove:async paths=>{calls.push(['remove',paths]);return {error:null}},download:async()=>({data:null,error:{}})}}}}
+  const database={auth:{getUser:async token=>{calls.push(['auth',token]);return {data:{user:options.invalidSession ? null:user},error:options.invalidSession ? {}:null}}},from(table){const query={select(){return query},eq(){return query},order(){return query},range(){return query},update(value){calls.push(['update',table,value]);return query},async maybeSingle(){return {data:table==='users' ? options.account||null:table==='registration_applications' ? application:null,error:options.schemaError && table!=='users' ? {}:null}},async single(){return {data:table==='registration_applications' ? {...application,document_path:'private/test.png'}:{id:'test'},error:null}}};return query},rpc:async(name,args)=>{calls.push(['rpc',name,args]);return {data:options.rpcData??true,error:options.rpcError||null}},storage:{from(){return {upload:async (path,_bytes,metadata)=>{calls.push(['upload',path,metadata]);return {error:options.uploadError||null}},remove:async paths=>{calls.push(['remove',paths]);return {error:null}},download:async()=>options.documentAvailable?{data:{size:12},error:null}:{data:null,error:{}}}}}}
   const env={SUPABASE_URL:'https://crzgazzspwarsbjvtfsl.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'synthetic-server-key',...options.env}
   const {default:handler}=load('api/registration.ts',{'@supabase/supabase-js':{createClient:()=>database},env,fetch:options.fetch})
   async function request(action,headers={}){
@@ -61,7 +61,7 @@ test('approved application also requires an ACTIVE persisted account',async()=>{
 })
 test('removed document-processing actions cannot create or submit applications',async()=>{
  const api=server()
- for(const action of ['screen','submit'])assert.equal((await api.request({action,personal,academic,confirmed:true})).status,409)
+ for(const action of ['screen','submit','submit-manual'])assert.equal((await api.request({action,personal,academic,confirmed:true})).status,409)
  assert.equal(api.calls.filter(call=>['rpc','update','remove'].includes(call[0])).length,0)
 })
 test('administrator approval requires an accessible original document',async()=>{
@@ -69,4 +69,19 @@ test('administrator approval requires an accessible original document',async()=>
   const result=await api.request({action:'review',id:'00000000-0000-4000-8000-000000000002',version:1,decision:'approved'})
   assert.equal(result.status,503)
   assert.equal(api.calls.filter(call=>call[0]==='rpc').length,0)
+})
+
+const submissionId='00000000-0000-4000-8000-000000000003'
+test('manual approval requires the printed identity, program and complete academic data',async()=>{
+  const api=server({account:{role:'ADMIN',status:'ACTIVE'},application:{status:'pending',personal,manual_submission_id:submissionId},documentAvailable:true})
+  const review={action:'review',id:'00000000-0000-4000-8000-000000000002',version:1,decision:'approved',corStudentNumber:personal.studentNumber,corProgramCode:'BSINFOTECH',academic}
+  assert.equal((await api.request({...review,corStudentNumber:'2020-111111'})).status,400)
+  assert.equal((await api.request({...review,corProgramCode:'OTHER'})).status,400)
+  assert.equal((await api.request({...review,academic:{...academic,subjects:[]}})).status,400)
+  assert.equal(api.calls.some(call=>call[0]==='rpc'),false)
+  assert.equal((await api.request(review)).status,200)
+  const [,name,args]=api.calls.find(call=>call[0]==='rpc')
+  assert.equal(name,'registration_review')
+  assert.equal(args.p_evidence.programCode,'BSINFOTECH')
+  assert.equal(args.p_academic.subjects[0].code,'TEST101')
 })
