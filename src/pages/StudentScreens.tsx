@@ -41,10 +41,61 @@ function Announcements() {
 }
 
 function Enrollment() {
-  return <><PageHeading title="Enrollment information" description="Find procedures, requirements, and guidance for your academic term." />
-    <div className="screen-columns"><section><h2>Academic term guides</h2><EmptyState title="No enrollment guides available">Published term guides will appear here when administrator-managed enrollment content is connected.</EmptyState></section><aside className="context-panel"><h2>Prepare for enrollment</h2><p>Check published guidance for the applicable term and confirm requirements through official university channels.</p><p>ICSphere provides information only. Enrollment transactions are handled through the university’s official processes.</p></aside></div>
-  </>
+  return (
+    <>
+      <PageHeading
+        title="Enrollment Guide"
+        description="Access the official university enrollment procedure and guidance for the academic term."
+      />
+
+      <div className="screen-columns">
+        <section>
+          <h2>Enrollment procedure</h2>
+
+          <div className="enrollment-video">
+            <div className="video-placeholder">
+              <div className="video-play-icon">
+                <span>▶</span>
+              </div>
+              <p>Official enrollment video</p>
+              <span>Video coming soon</span>
+            </div>
+
+            <div className="video-controls">
+              <button type="button" disabled aria-label="Play video">▶</button>
+              <div className="video-progress">
+                <div />
+              </div>
+              <span>00:00 / 00:00</span>
+              <span>🔊</span>
+              <span>⛶</span>
+            </div>
+          </div>
+
+          <h3>Enrollment video guide</h3>
+          <p>
+            The official university enrollment procedure video will be
+            available here once published.
+          </p>
+        </section>
+
+        <aside className="context-panel">
+          <h2>Enrollment information</h2>
+          <p>
+            Follow the official university announcements for enrollment
+            schedules, requirements, and procedures.
+          </p>
+          <p>
+            ICSphere provides enrollment guidance. Actual enrollment
+            transactions are handled through the university's official
+            processes.
+          </p>
+        </aside>
+      </div>
+    </>
+  )
 }
+
 
 function Resources() {
   const [tab, setTab] = useState('My subjects')

@@ -103,3 +103,78 @@
   --shadow-popover: 0 8px 24px #00000033;
   color-scheme: dark;
 }
+
+.enrollment-video {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #111827;
+  margin: 20px 0;
+  color: white;
+}
+
+.video-placeholder {
+  aspect-ratio: 16 / 9;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(145deg, #172554, #0f172a);
+}
+
+.video-play-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  font-size: 24px;
+}
+
+.video-placeholder p {
+  margin: 0;
+  font-weight: 600;
+}
+
+.video-placeholder span {
+  color: #94a3b8;
+  font-size: 13px;
+}
+
+.video-controls {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  background: #0b1120;
+}
+
+.video-controls button {
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: not-allowed;
+}
+
+.video-controls span {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.video-progress {
+  flex: 1;
+  height: 4px;
+  border-radius: 10px;
+  background: #334155;
+}
+
+.video-progress div {
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: #3b82f6;
+}
