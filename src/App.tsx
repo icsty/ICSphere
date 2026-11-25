@@ -1,4 +1,5 @@
-﻿import { useEffect, useRef, useState } from 'react'
+﻿import { HelpChat } from './components/HelpChat'
+import { useEffect, useRef, useState } from 'react'
 import { StudentLayout } from './components/StudentLayout'
 import { lazy, Suspense } from 'react'
 import { useAuth } from './hooks/useAuth'
@@ -8,6 +9,7 @@ import { StudentScreen } from './pages/StudentScreens'
 import { ApplicantLayout } from './components/ApplicantLayout'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
+
 
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
@@ -86,19 +88,77 @@ function App() {
     </main>
   }
 
-  if (screen.path === '/admin/registrations') return <ApplicantLayout auth={auth} path={screen.path} preview={false}><Suspense fallback={<p role="status">Loading application review…</p>}><RegistrationReview auth={auth}/></Suspense></ApplicantLayout>
+ if (screen.path === '/admin/registrations') {
+  return (
+    <>
+      <ApplicantLayout auth={auth} path={screen.path} preview={false}>
+        <Suspense fallback={<p role="status">Loading application review…</p>}>
+          <RegistrationReview auth={auth} />
+        </Suspense>
+      </ApplicantLayout>
+
+      <HelpChat />
+    </>
+  )
+}
 
   if (screen.path === '/onboarding' || screen.path === '/verification') {
-    return <ApplicantLayout auth={auth} path={screen.path} preview={screen.preview}>
-      {screen.path === '/onboarding' ? <Onboarding key={auth.session?.user.id || 'preview'} auth={auth} preview={screen.preview} registration={screen.preview ? undefined : registration} /> : <Verification auth={auth} preview={screen.preview} registration={screen.preview ? undefined : registration} />}
-    </ApplicantLayout>
-  }
+  return (
+    <>
+      <ApplicantLayout auth={auth} path={screen.path} preview={screen.preview}>
+        {screen.path === '/onboarding' ? (
+          <Onboarding
+            key={auth.session?.user.id || 'preview'}
+            auth={auth}
+            preview={screen.preview}
+            registration={screen.preview ? undefined : registration}
+          />
+        ) : (
+          <Verification
+            auth={auth}
+            preview={screen.preview}
+            registration={screen.preview ? undefined : registration}
+          />
+        )}
+      </ApplicantLayout>
 
-  return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
-    <Suspense fallback={<p role="status">Loading your academic information…</p>}>
-    {!screen.preview && registration.data?.application && ['/dashboard','/schedule'].includes(screen.path) ? <ApprovedSchedule application={registration.data.application} dashboard={screen.path==='/dashboard'}/> : !screen.preview && registration.data?.application && screen.path==='/profile' ? <ApprovedProfile application={registration.data.application} email={auth.session?.user.email}/> : <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />}
-    </Suspense>
-  </StudentLayout>
+      <HelpChat />
+    </>
+  )
+}
+
+  return (
+  <>
+    <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
+      <Suspense fallback={<p role="status">Loading your academic information…</p>}>
+        {!screen.preview &&
+        registration.data?.application &&
+        ['/dashboard', '/schedule'].includes(screen.path) ? (
+          <ApprovedSchedule
+            application={registration.data.application}
+            dashboard={screen.path === '/dashboard'}
+          />
+        ) : !screen.preview &&
+          registration.data?.application &&
+          screen.path === '/profile' ? (
+          <ApprovedProfile
+            application={registration.data.application}
+            email={auth.session?.user.email}
+          />
+        ) : (
+          <StudentScreen
+            key={screen.path}
+            path={screen.path}
+            auth={auth}
+            preview={screen.preview}
+          />
+        )}
+      </Suspense>
+    </StudentLayout>
+
+    <HelpChat />
+  </>
+)
 }
 
 export default App

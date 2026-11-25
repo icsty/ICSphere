@@ -12,12 +12,81 @@ function EmptyState({ title, children }: { title: string; children: ReactNode })
 }
 
 function Dashboard() {
-  return <><PageHeading title="Your academic day" description="Classes first, followed by the academic updates that need your attention." />
-    <div className="dashboard-grid"><section className="schedule-overview"><div className="section-title-row"><h2>Today’s classes</h2><a className="text-link" href="/preview/schedule">My schedule</a></div><EmptyState title="Your schedule starts here.">No class schedule is connected. After verification and schedule extraction are available, your classes will appear here.</EmptyState><div className="week-strip" aria-label="Weekday overview">{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => <div key={day}><span>{day}</span><p>No entries</p></div>)}</div></section>
-    <aside className="dashboard-aside"><h2>Academic updates</h2><EmptyState title="No announcements to show">Published department updates will appear here when the content service is connected.</EmptyState><a className="text-link" href="/preview/announcements">View announcements</a></aside></div>
-    <section className="quick-links"><h2>Plan ahead</h2><a href="/preview/enrollment"><strong>Enrollment information</strong><span>Procedures and requirements by academic term</span></a><a href="/preview/resources"><strong>Academic resources</strong><span>Materials organized around your subjects</span></a></section>
-  </>
+  return (
+    <>
+      <PageHeading
+        title="Your academic day"
+        description="Here's what's happening with your classes and university updates today."
+      />
+
+      <div className="dashboard-grid">
+        <section className="schedule-overview">
+          <div className="section-title-row">
+            <div>
+              <h2>Today's classes</h2>
+              <p className="dashboard-date">
+                {new Date().toLocaleDateString('en-PH', {
+                  weekday: 'long',
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric',
+                })}
+              </p>
+            </div>
+
+            <a className="text-link" href="/preview/schedule">
+              Full schedule →
+            </a>
+          </div>
+
+          <EmptyState title="Your schedule starts here.">
+            Your class schedule will appear here once your official
+            schedule has been connected to ICSphere.
+          </EmptyState>
+
+          <div className="week-strip" aria-label="Weekday overview">
+            {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => (
+              <div key={day}>
+                <span>{day}</span>
+                <p>No entries</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <aside className="dashboard-aside">
+          <div className="section-title-row">
+            <h2>Academic updates</h2>
+          </div>
+
+          <EmptyState title="No announcements yet.">
+            University announcements and important academic updates
+            will appear here.
+          </EmptyState>
+
+          <a className="text-link" href="/preview/announcements">
+            View all announcements →
+          </a>
+        </aside>
+      </div>
+
+      <section className="quick-links">
+        <h2>Plan ahead</h2>
+
+        <a href="/preview/enrollment">
+          <strong>Enrollment information</strong>
+          <span>University procedures and enrollment guidance</span>
+        </a>
+
+        <a href="/preview/resources">
+          <strong>Academic resources</strong>
+          <span>Learning materials organized around your subjects</span>
+        </a>
+      </section>
+    </>
+  )
 }
+
 
 function Schedule() {
   const [view, setView] = useState('Week')
