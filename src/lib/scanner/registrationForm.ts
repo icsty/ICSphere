@@ -135,7 +135,7 @@ function metadataAnchors(boxes: Box[], keys: Label[], height: number) {
       const text = join(source)
       const match = prefix(text.value, rules.labels[key])
       if (!match) return []
-      const remainder = { value: text.value.slice(match.index).replace(/^\s*[:;=|]?\s*/, ''), confidence: parts[index].confidence }
+      const remainder = { value: text.value.slice(match.index), confidence: parts[index].confidence }
       return [{ key, source, remainder, error: match.error, y: mean(source.map(part => part.y)), right: Math.max(...source.map(part => part.right)) }]
     }))
     const best = matches.sort((a, b) => a.error - b.error || a.source.length - b.source.length)[0]
@@ -169,7 +169,8 @@ function findLabels(boxes: Box[], height: number, split: number, currentYear: nu
       const start = parts.findIndex(part => !separator.test(part.value))
       if (start < 0) return []
       const field = join(parts.slice(start))
-      field.value = normalizeMetadata(anchor.key, field.value)
+      // OCR can attach the printed separator to the value in its own box.
+      field.value = normalizeMetadata(anchor.key, field.value.replace(/^[\s:;=|]+/, ''))
       return [{ key: anchor.key, field, error: anchor.error, formatted: fieldMatches(anchor.key, field.value, currentYear) }]
     })
     readings.sort((a, b) => Number(b.formatted) - Number(a.formatted) || a.error - b.error || b.field.confidence - a.field.confidence)
@@ -245,6 +246,7 @@ function sectionCode(value: string) {
 }
 
 const unitsColumn = 2
+const scheduleColumn = 4
 const subjectUnitRowTolerance = 1.15
 const isUnitToken = (value: string) => /^[0-9OILSB.,\s]+$/i.test(value.normalize('NFKC'))
 const hasUnitDigitOrSeparator = (value: string) => /[\d.,]/.test(value.normalize('NFKC'))
@@ -288,7 +290,7 @@ function inferredColumn(rows: Box[][], headings: (Box | undefined)[], missing: n
     (value: string) => rules.patterns.subject.test(subjectCode(value)),
     (value: string) => /\p{L}{3}/u.test(value),
     (value: string) => isUnitToken(value) && hasUnitDigitOrSeparator(value)
-      && rules.patterns.units.test(normalizeSubjectUnits(value)),
+      && rules.patterns.subjectUnits.test(normalizeSubjectUnits(value)),
     (value: string) => rules.patterns.section.test(sectionCode(value)),
     (value: string) => Boolean(parseMeetingSchedule(value)) || isUnscheduled(value),
     (value: string) => rules.patterns.room.test(value),
@@ -335,26 +337,28 @@ function tableHeader(rows: Box[][], height: number, width: number) {
   return recovered
 }
 
-function correctSchedule(value: string) {
-  return dashes(value).replace(/^([MTWHFSU])\.\s*(?=\d)/i, '$1 ')
-    .replace(/(?<=\d)ρ/gu, 'p')
-    .replace(/[0-9OILSB]{1,2}\s*:\s*[0-9OILSB]{2}/gi, time => digits(time).replace(/\s/g, ''))
-}
-
 const dayCodesByName = Object.fromEntries(Object.entries(rules.dayLetters).flatMap(([code, day]) =>
   [[day.toLowerCase(), code], [day.slice(0, 3).toLowerCase(), code]]))
 const dayNames = new RegExp('\\b(?:' + Object.keys(dayCodesByName).join('|') + ')\\b', 'gi')
 
 export function parseMeetingSchedule(value: string) {
-  const normalized = value.trim().replace(dayNames, name => dayCodesByName[name.toLowerCase()])
-    .replace(/\band\b/gi, '/').replace(/^([MTWHFSU][MTWHFSU ,/]*)\s*[.,:]\s*(?=\d)/i, '$1 ')
-  const match = rules.patterns.schedule.exec(correctSchedule(normalized))
+  const normalized = dashes(value.normalize('NFKC')).replace(dayNames, name => dayCodesByName[name.toLowerCase()])
+    .replace(/\band\b/gi, '/').replace(/^([MTWHFSU][MTWHFSU ,/]*)\s*[.,:]\s*(?=[0-9OILSB])/i, '$1 ')
+    .replace(/(?<=\d)ρ/gu, 'p')
+    .replace(/[0-9OILSB]{1,2}\s*:\s*[0-9OILSB]\s*[0-9OILSB]/gi, time => digits(time).replace(/\s/g, ''))
+  const match = rules.patterns.schedule.exec(normalized)
   if (!match) return null
   const [, codes, startHour, startMinute, startMeridiem, endHour, endMinute, endMeridiem] = match
   const days = Array.from(codes.toUpperCase().replace(/[\s/,]/g, '')) as (keyof typeof rules.dayLetters)[]
   if (new Set(days).size !== days.length) return null
   const time = (hour: string, minute: string, meridiem: string) => `${Number(hour)}:${minute} ${meridiem.toUpperCase()}M`
-  return { days, day: days.map(code => rules.dayLetters[code]).join(', '), time: `${time(startHour, startMinute, startMeridiem)} – ${time(endHour, endMinute, endMeridiem)}` }
+  const formTime = (hour: string, minute: string, meridiem: string) => `${Number(hour)}:${minute}${meridiem.toLowerCase()}`
+  return {
+    days,
+    day: days.map(code => rules.dayLetters[code]).join(', '),
+    time: `${time(startHour, startMinute, startMeridiem)} – ${time(endHour, endMinute, endMeridiem)}`,
+    formatted: `${days.join('/')} ${formTime(startHour, startMinute, startMeridiem)} - ${formTime(endHour, endMinute, endMeridiem)}`,
+  }
 }
 
 function isUnscheduled(value: string) {
@@ -372,10 +376,10 @@ export function reviewMeetingSchedule(value: string, scannedValue: string, confi
   return { schedule, unscheduled, valid, needsConfirmation, needsReview: !valid || (needsConfirmation && !confirmedAgainstForm) }
 }
 
-function nearestUnitRow(y: number, baselines: (number | undefined)[], height: number) {
+function nearestTableRow(y: number, baselines: (number | undefined)[], height: number, tolerance: number) {
   const [closest, next] = baselines.flatMap((baseline, index) =>
     baseline === undefined ? [] : [{ index, distance: Math.abs(y - baseline) }],
-  ).filter(row => row.distance <= height * subjectUnitRowTolerance).sort((a, b) => a.distance - b.distance)
+  ).filter(row => row.distance <= height * tolerance).sort((a, b) => a.distance - b.distance)
   // Leave readings near the midpoint uncertain, including around a meeting continuation.
   return closest && (!next || next.distance - closest.distance >= height * 0.25) ? closest.index : undefined
 }
@@ -383,7 +387,7 @@ function nearestUnitRow(y: number, baselines: (number | undefined)[], height: nu
 function assignSubjectUnits(baselines: (number | undefined)[], candidates: Box[], height: number) {
   const unitsByRow = baselines.map(() => [] as Box[])
   for (const box of candidates) {
-    const index = nearestUnitRow(box.y, baselines, height)
+    const index = nearestTableRow(box.y, baselines, height, subjectUnitRowTolerance)
     if (index !== undefined) unitsByRow[index].push(box)
   }
   return unitsByRow
@@ -401,16 +405,62 @@ function readSubjectUnits(boxes: Box[], height: number, section?: Box) {
   })
   const recognizable = !disconnected && hasUnitDigitOrSeparator(units.value)
   if (recognizable) units.value = normalizeSubjectUnits(units.value)
-  const needsReview = !recognizable || !rules.patterns.units.test(units.value) || parts.some(box => box.confidence < rules.minOcrConfidence)
+  const needsReview = !recognizable || !rules.patterns.subjectUnits.test(units.value) || parts.some(box => box.confidence < rules.minOcrConfidence)
   return { units, needsReview }
 }
 
-type SubjectUnitsRetry = {
+export type TableColumnRetry = {
   left: number; right: number; top: number; bottom: number
-  apply: (lines: OcrLine[]) => void
+  apply: (lines: OcrLine[], fromFocusedCrop?: boolean) => void
 }
 
-type TableRead = { found: boolean; reachedFooter: boolean; subjects: Subject[]; unassigned: number; unassignedUnitRows: number; unitsRetry?: SubjectUnitsRetry }
+export type TableRead = {
+  found: boolean; reachedFooter: boolean; subjects: Subject[]; unassigned: number; unassignedUnitRows: number
+  unitsRetry?: TableColumnRetry; scheduleRetry?: TableColumnRetry
+}
+
+function readMeeting(schedule: Field, classroom: Field): Meeting {
+  const parsed = parseMeetingSchedule(schedule.value)
+  const unscheduled = isUnscheduled(schedule.value)
+  const review: Meeting['review'] = []
+  if (!parsed && !unscheduled) review.push('schedule')
+  if ((!classroom.value && !unscheduled) || (classroom.value && !rules.patterns.room.test(classroom.value))) review.push('classroom')
+  return {
+    schedule: parsed ? { ...schedule, value: parsed.formatted } : schedule,
+    classroom, day: parsed?.day ?? null, unscheduled, review,
+  }
+}
+
+function createScheduleRetry(
+  meetings: Map<number, Meeting>, baselines: number[], bounds: Omit<TableColumnRetry, 'apply'>, height: number, slope: number,
+  scheduleOffset: number,
+): TableColumnRetry {
+  const { left, right, top, bottom } = bounds
+  return {
+    ...bounds,
+    apply(lines, restoreColons = false) {
+      const readings = new Map<number, Box[]>()
+      for (const box of groupRows(lines, slope).boxes) {
+        const y = box.y + slope * (box.x + box.right) / 2
+        if (box.x < left || box.right > right || y < top || y > bottom) continue
+        const index = nearestTableRow(box.y - scheduleOffset, baselines, height, 0.85)
+        if (index === undefined || !meetings.get(index)?.review.includes('schedule')) continue
+        const parts = readings.get(index) ?? []
+        parts.push(box)
+        readings.set(index, parts)
+      }
+      for (const [index, parts] of readings) {
+        if (parts.some(box => box.confidence < rules.minOcrConfidence)) continue
+        const field = join(parts.sort((a, b) => a.x - b.x))
+        // A complete run of clock digits with a printed a/p suffix has an unambiguous colon position.
+        if (restoreColons) field.value = field.value.replace(/(?<![\d:])(\d{1,2})(\d{2})(?=\s*[ap](?:\.?m\.?)?\b)/gi, '$1:$2')
+        const meeting = meetings.get(index)!
+        const recovered = readMeeting(field, meeting.classroom)
+        if (!recovered.review.includes('schedule')) Object.assign(meeting, recovered)
+      }
+    },
+  }
+}
 
 function linkUnitFragments(
   rowBaselines: number[], sectionAnchors: (Box | undefined)[], subjectsByRow: Map<number, Subject>, fragments: number[], height: number,
@@ -421,7 +471,7 @@ function linkUnitFragments(
   for (const fragment of fragments) {
     const section = sectionAnchors[fragment]
     if (!section) continue
-    const target = nearestUnitRow(section.y, subjectBaselines, height)
+    const target = nearestTableRow(section.y, subjectBaselines, height, subjectUnitRowTolerance)
     if (target === undefined || sectionAnchors[target]) continue
     const sources = links.get(target) ?? []
     sources.push(fragment)
@@ -448,6 +498,8 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
   const unitHeading = header.columns[unitsColumn]
   const nextHeading = header.columns[unitsColumn + 1]
   const unitOffset = baseline - unitHeading.y
+  const scheduleHeading = header.columns[scheduleColumn]
+  const scheduleOffset = scheduleHeading.y - baseline
   const unitBoxes: Box[] = []
   const aligned: Box[] = []
   const cells = (end < 0 ? body : body.slice(0, end)).flat()
@@ -473,6 +525,8 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     && rules.patterns.section.test(sectionCode(box.value))))
   const rowBaselines = tableRows.map(row => mean(row.map(box => box.y)))
   const subjectsByRow = new Map<number, Subject>()
+  const meetingsByRow = new Map<number, Meeting>()
+  const scheduleBaselines = [...rowBaselines]
   const unitFragments: number[] = []
   let lastY = baseline
   for (const [index, row] of tableRows.entries()) {
@@ -486,14 +540,8 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     const [code, description, , section, schedule, classroom] = columns.map(join)
     code.value = subjectCode(code.value)
     section.value = sectionCode(section.value)
-    schedule.value = correctSchedule(schedule.value)
     classroom.value = classroom.value.replace(/\s*[.·•]$/, '')
-    const day = parseMeetingSchedule(schedule.value)?.day ?? null
-    const unscheduled = isUnscheduled(schedule.value)
-    const review: Meeting['review'] = []
-    if (!unscheduled && !day) review.push('schedule')
-    if ((!classroom.value && !unscheduled) || (classroom.value && !rules.patterns.room.test(classroom.value))) review.push('classroom')
-    const meeting = { schedule, classroom, day, unscheduled, review }
+    const meeting = readMeeting(schedule, classroom)
     if (rules.patterns.subject.test(code.value)) {
       const review: Subject['review'] = []
       if (!description.value) review.push('description')
@@ -508,6 +556,8 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
       unassigned++
       continue
     }
+    meetingsByRow.set(index, meeting)
+    scheduleBaselines[index] = columns[scheduleColumn][0]?.y ?? columns[scheduleColumn + 1][0]?.y ?? y
     lastY = y
   }
   const unitBaselines = linkUnitFragments(rowBaselines, sectionAnchors, subjectsByRow, unitFragments, height)
@@ -519,6 +569,18 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
   }
   const linkedFragments = unitFragments.filter(index => unitBaselines[index] === undefined).length
   const table: TableRead = { found: true, reachedFooter: end >= 0, subjects, unassigned, unassignedUnitRows: unassigned - linkedFragments }
+  const footerY = body[end]?.length ? Math.min(...body[end].map(box => box.y + slope * (box.x + box.right) / 2)) : Infinity
+  const pendingSchedules = [...meetingsByRow].filter(([, meeting]) => meeting.review.includes('schedule'))
+  if (pendingSchedules.length) {
+    const left = scheduleHeading.x - height * rules.columnTolerance
+    const right = header.columns[scheduleColumn + 1].x
+    const centers = pendingSchedules.map(([index]) => scheduleBaselines[index] + scheduleOffset + slope * (left + right) / 2)
+    const top = Math.min(...centers) - height * 1.5
+    const bottom = Math.min(Math.max(...centers) + height * 1.5, footerY)
+    if (right > left && bottom > top) {
+      table.scheduleRetry = createScheduleRetry(meetingsByRow, scheduleBaselines, { left, right, top, bottom }, height, slope, scheduleOffset)
+    }
+  }
   if (!subjects.some(subject => subject.review.includes('units'))) return table
 
   const left = unitHeading.x - height * rules.columnTolerance
@@ -528,7 +590,6 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
   const columnCenter = (left + right) / 2
   const unitCenters = [...subjectsByRow.keys()].map(index => (unitBaselines[index] ?? rowBaselines[index]) - unitOffset + slope * columnCenter)
   const top = Math.min(...unitCenters) - height
-  const footerY = body[end]?.length ? Math.min(...body[end].map(box => box.y + slope * (box.x + box.right) / 2)) : Infinity
   const bottom = Math.min(Math.max(...unitCenters) + height, footerY)
   if (bottom <= top) return table
 
@@ -545,9 +606,8 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
       for (const [index, subject] of subjectsByRow) {
         if (!subject.review.includes('units')) continue
         const { units, needsReview } = readSubjectUnits(readings[index], height, sectionAnchors[index])
-        // Replace an uncertain reading only with a complete two-decimal reading from this row.
-        if (needsReview || !/^\d{1,2}\.\d{2}$/.test(units.value)) continue
-        if (rules.patterns.units.test(subject.units.value) && Number(subject.units.value) !== Number(units.value)) continue
+        if (needsReview) continue
+        if (rules.patterns.subjectUnits.test(subject.units.value) && subject.units.value !== units.value) continue
         subject.units = units
         subject.review = subject.review.filter(field => field !== 'units')
       }

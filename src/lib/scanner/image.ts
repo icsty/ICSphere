@@ -4,6 +4,7 @@ export type ImageOptions = {
   area: number
   top?: number
   horizontal?: readonly [number, number]
+  upscale?: number
   grayscale: boolean
   contrast: boolean
   backgroundRemoval: boolean
@@ -108,7 +109,7 @@ export async function prepareImage(file: File, options: ImageOptions) {
     const sourceWidth = Math.round(bitmap.width * right) - x
     const sourceHeight = Math.round(bitmap.height * options.area) - y
     const resizeSide = options.horizontal ? Math.max(sourceWidth, sourceHeight) : Math.max(bitmap.width, bitmap.height)
-    const scale = Math.min(1, rules.image.maxSide / resizeSide)
+    const scale = Math.min(options.upscale ?? 1, rules.image.maxSide / resizeSide)
     const width = Math.round(sourceWidth * scale)
     const height = Math.round(sourceHeight * scale)
     const target = context(width, height)

@@ -52,7 +52,5 @@ async function loadModel(model: Model, cache: Cache | undefined) {
 
 export async function loadModelArchives() {
   const cache = typeof caches === 'undefined' ? undefined : await caches.open(cacheName).catch(() => undefined)
-  const archives: Blob[] = []
-  for (const model of models) archives.push(await loadModel(model, cache))
-  return archives
+  return Promise.all(models.map(model => loadModel(model, cache)))
 }

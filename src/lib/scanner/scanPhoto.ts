@@ -1,6 +1,6 @@
 import { recognize } from './engine.ts'
 import { ImageQualityError, prepareImage } from './image.ts'
-import { metadataFieldsNeedingRetry, parseForm, readStudentNumber, scoreForm, type Field, type ScanResult, type Subject } from './registrationForm.ts'
+import { metadataFieldsNeedingRetry, parseForm, readStudentNumber, scoreForm, type Field, type ScanResult, type Subject, type TableColumnRetry, type TableRead } from './registrationForm.ts'
 import { rules } from './registrationFormRules.ts'
 
 const compact = (value: string) => value.toUpperCase().replace(/\s+/g, '')
@@ -45,7 +45,24 @@ function improvesTable(original: ScanResult, expanded: ScanResult) {
     && preservesSubjects(original.extracted.subjects, expanded.extracted.subjects)
 }
 
-export async function scanRegistrationPhoto(file: File, studentNumber: string | undefined) {
+function recoverTrailingSubjects(original: TableRead, expanded: TableRead) {
+  if (!original.subjects.length || original.reachedFooter || !expanded.reachedFooter) return
+  const trailing = expanded.subjects.slice(original.subjects.length)
+  if (!trailing.length || !original.subjects.every((subject, index) => subject.code.value === expanded.subjects[index].code.value)) return
+
+  const codes = new Set(expanded.subjects.map(subject => subject.code.value))
+  if (codes.size !== expanded.subjects.length || trailing.some(subject => subject.code.confidence < rules.minOcrConfidence)) return
+
+  original.subjects.push(...trailing)
+  original.reachedFooter = true
+  original.unassigned = Math.max(original.unassigned, expanded.unassigned)
+  original.unassignedUnitRows = Math.max(original.unassignedUnitRows, expanded.unassignedUnitRows)
+  return true
+}
+
+export async function scanRegistrationPhoto(file: File, studentNumber: string | undefined, options: {
+  fullForm?: boolean; signal?: AbortSignal
+} = {}) {
   const currentYear = new Date().getFullYear()
   let confirmedNumber: Field | undefined
 
@@ -55,10 +72,13 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     confirmedNumber = number
   }
 
-  async function recognizeArea(area: number, horizontal?: readonly [number, number], top?: number) {
-    const { image, pageWidth, pageHeight, x, y, scaleX, scaleY } = await prepareImage(file, { ...rules.image, area, horizontal, top })
+  async function recognizeArea(area: number, horizontal?: readonly [number, number], top?: number, upscale?: number) {
+    options.signal?.throwIfAborted()
+    const { image, pageWidth, pageHeight, x, y, scaleX, scaleY } = await prepareImage(file, { ...rules.image, area, horizontal, top, upscale })
     try {
+      options.signal?.throwIfAborted()
       const lines = await recognize(image)
+      options.signal?.throwIfAborted()
       return {
         pageWidth, pageHeight,
         lines: lines.map(line => ({ ...line, poly: line.poly.map(point => [x + point[0] * scaleX, y + point[1] * scaleY]) })),
@@ -75,14 +95,14 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     return { ...reading, ...parsed }
   }
 
-  if (studentNumber) {
+  if (studentNumber && !options.fullForm) {
     const identity = await recognizeArea(rules.image.identityArea, [0, rules.metadataSplit]).catch(error => {
       if (!(error instanceof ImageQualityError)) throw error
     })
     if (identity) verifyNumber(readStudentNumber(identity.lines, identity.pageWidth, currentYear))
   }
 
-  const first = parseReading(await recognizeArea(rules.image.defaultArea))
+  const first = parseReading(await recognizeArea(options.fullForm ? 1 : rules.image.defaultArea))
   async function tryScanArea(area: number, horizontal?: readonly [number, number]) {
     const reading = await recognizeArea(area, horizontal).catch(() => undefined)
     if (reading) return parseReading(reading)
@@ -110,27 +130,43 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   const result = scoreForm(first, studentNumber, currentYear)
   if ((!studentNumber || confirmedNumber) && first.table.reachedFooter && !needsWiderScan(result)) return result
 
-  const expanded = await tryScanArea(1)
+  let trailingScheduleRetry: TableColumnRetry | undefined
+  const expanded = options.fullForm ? undefined : await tryScanArea(1)
   if (expanded) {
     recoverMetadata(expanded)
     const originalTable = scoreForm(first, studentNumber, currentYear)
     const widerTable = scoreForm({ ...first, table: expanded.table }, studentNumber, currentYear)
     if (improvesTable(originalTable, widerTable)) first.table = expanded.table
-    else first.table.unitsRetry?.apply(expanded.lines)
+    else {
+      first.table.unitsRetry?.apply(expanded.lines)
+      first.table.scheduleRetry?.apply(expanded.lines)
+      if (recoverTrailingSubjects(first.table, expanded.table)) trailingScheduleRetry = expanded.table.scheduleRetry
+    }
   }
 
-  if (studentNumber && !confirmedNumber) {
-    throw new ImageQualityError('The student number could not be read clearly. Retake the photo with the student number in focus.')
+  if (studentNumber && !confirmedNumber && !options.fullForm) {
+    throw new ImageQualityError('The scanner could not confirm the student number. Choose a clear image of the RTU Registration/Assessment Form with the Student Number label and number visible.')
   }
 
-  const retry = first.table.unitsRetry
-  if (retry && first.table.subjects.some(subject => subject.review.includes('units'))) {
+  async function tryColumnRetry(columns: TableColumnRetry[], upscale?: number) {
     const { pageWidth, pageHeight } = first
-    const horizontal = [Math.max(0, retry.left) / pageWidth, Math.min(pageWidth, retry.right) / pageWidth] as const
-    const top = Math.max(0, retry.top) / pageHeight
-    const bottom = Math.min(pageHeight, retry.bottom) / pageHeight
-    const reading = await recognizeArea(bottom, horizontal, top).catch(() => undefined)
-    if (reading) retry.apply(reading.lines)
+    const left = Math.max(0, Math.min(...columns.map(column => column.left))) / pageWidth
+    const right = Math.min(pageWidth, Math.max(...columns.map(column => column.right))) / pageWidth
+    const top = Math.max(0, Math.min(...columns.map(column => column.top))) / pageHeight
+    const bottom = Math.min(pageHeight, Math.max(...columns.map(column => column.bottom))) / pageHeight
+    if (left >= right || top >= bottom) return
+    const reading = await recognizeArea(bottom, [left, right], top, upscale).catch(() => undefined)
+    if (reading) for (const column of columns) column.apply(reading.lines, true)
   }
+
+  const unitsRetry = first.table.unitsRetry
+  if (unitsRetry && first.table.subjects.some(subject => subject.review.includes('units'))) {
+    await tryColumnRetry([unitsRetry])
+  }
+  const scheduleRetries = [first.table.scheduleRetry, trailingScheduleRetry].filter(retry => retry !== undefined)
+  if (scheduleRetries.length && first.table.subjects.some(subject => subject.meetings.some(meeting => meeting.review.includes('schedule')))) {
+    await tryColumnRetry(scheduleRetries, 2)
+  }
+  options.signal?.throwIfAborted()
   return scoreForm(first, studentNumber, currentYear)
 }

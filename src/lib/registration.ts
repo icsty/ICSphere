@@ -1,4 +1,6 @@
 import { validateStudentName, validateStudentNumber } from './registrationValidation.ts';
+export const maxRegistrationPhotoBytes = 3 * 1024 * 1024;
+
 export type PersonalDetails = {
     lastName: string;
     firstName: string;
@@ -62,38 +64,50 @@ export function validatePersonal(input: unknown, email: string) {
         errors.studentNumber = number.error;
     return { value, errors, valid: Object.keys(errors).length === 0 };
 }
-function text(value: unknown, maximum: number): string {
+function text(value: unknown, maximum: number, label: string): string {
     // Reject hidden controls instead of silently changing academic evidence.
     // oxlint-disable-next-line no-control-regex
     if (typeof value !== 'string' || value.length > maximum || /[<>\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value))
-        throw new Error('Check the academic fields for unsupported characters or excessive length.');
+        throw new Error(`Check ${label} for unsupported characters or text that is too long.`);
     return value.normalize('NFC').trim();
 }
 export function validateAcademic(input: unknown): AcademicDetails {
     if (!input || typeof input !== 'object')
         throw new Error('Review your academic information.');
     const source = input as Record<string, unknown>;
-    const schoolYearSemester = text(source.schoolYearSemester, 40);
+    const schoolYearSemester = text(source.schoolYearSemester, 40, 'the school year and semester');
     if (!schoolYearSemester)
         throw new Error('Enter the school year and semester shown on your form.');
-    const totalUnits = text(source.totalUnits, 8);
+    const totalUnits = text(source.totalUnits, 8, 'the printed total units');
+    if (!totalUnits)
+        throw new Error('Enter the total units printed on the form.');
     if (!/^\d{1,2}(\.\d{1,2})?$/.test(totalUnits) || Number(totalUnits) <= 0 || Number(totalUnits) > 60)
         throw new Error('Total units must be greater than 0 and no more than 60.');
     if (!Array.isArray(source.subjects) || source.subjects.length < 1 || source.subjects.length > 40)
         throw new Error('Include between 1 and 40 enrolled subjects.');
-    const subjects = source.subjects.map((row: unknown) => {
+    const subjects = source.subjects.map((row: unknown, index) => {
+        const label = `Subject ${index + 1}`;
         if (!row || typeof row !== 'object')
-            throw new Error('Check each subject row.');
+            throw new Error(`Check the row for ${label}.`);
         const item = row as Record<string, unknown>;
-        const subject: Subject = { code: text(item.code, 40), description: text(item.description, 160), units: text(item.units, 8), section: text(item.section, 40), schedule: text(item.schedule, 200), classroom: text(item.classroom, 80) };
-        if (!subject.code || !subject.description || !/^\d{1,2}(\.\d{1,2})?$/.test(subject.units) || Number(subject.units) > 20)
-            throw new Error('Each subject needs a code, description, and valid units (0–20).');
+        const subject: Subject = {
+            code: text(item.code, 40, `the code for ${label}`),
+            description: text(item.description, 160, `the description for ${label}`),
+            units: text(item.units, 8, `the units for ${label}`),
+            section: text(item.section, 40, `the section for ${label}`),
+            schedule: text(item.schedule, 200, `the schedule for ${label}`),
+            classroom: text(item.classroom, 80, `the classroom for ${label}`),
+        };
+        if (!subject.code) throw new Error(`${label} needs a subject code.`);
+        if (!subject.description) throw new Error(`${label} (${subject.code}) needs a description.`);
+        if (!/^\d{1,2}(\.\d{1,2})?$/.test(subject.units) || Number(subject.units) > 20)
+            throw new Error(`${label} (${subject.code}) needs valid units (0–20).`);
         return subject;
     });
     const sum = subjects.reduce((total, row) => total + Number(row.units), 0);
     if (Math.abs(sum - Number(totalUnits)) > 0.01)
-        throw new Error('Subject units must add up to the total units on your form.');
-    return { schoolYearSemester, totalUnits, courseNumber: text(source.courseNumber, 40), section: text(source.section, 40), subjects };
+        throw new Error(`Subject units add up to ${sum.toFixed(2)}. The entered total is ${Number(totalUnits).toFixed(2)}. Compare both with the original form.`);
+    return { schoolYearSemester, totalUnits, courseNumber: text(source.courseNumber, 40, 'the course number'), section: text(source.section, 40, 'the block or section'), subjects };
 }
 export async function registrationRequest<T>(token: string, action?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const timeout = AbortSignal.timeout(65000);

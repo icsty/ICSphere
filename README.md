@@ -32,9 +32,9 @@ Never prefix server secrets with `VITE_`, commit environment files, or create an
 - Existing pending, approved, rejected, and deactivated applications retain their status screens and administrator review. Student access still requires approval.
 - Approved schedules and profiles read saved registration details. Other academic modules retain empty states and need further backend work.
 
-**New COR scans run on-device.** The scanner checks form details for the applicant to review locally. The former form-upload action is disabled.
+**COR scans run on-device.** Students can explicitly submit a private copy of the scanned photo for administrator review. See [registration setup](docs/registration-setup.md) for the schema required to enable submission.
 
-Historical database migrations were already applied to `crzgazzspwarsbjvtfsl`. Cloning does not require rerunning them. Remote schema, private documents, audit records, and existing application data were preserved during scanner removal. Never reset or add test records to the shared production database automatically.
+The base registration schema was applied to `crzgazzspwarsbjvtfsl`. Confirm the manual-submission schema before deploying the submission flow. Never reset or add test records to the shared production database.
 
 Hosting remains Vercel. Production deployment remains unfinished. There is no container tooling requirement.
 
@@ -60,7 +60,7 @@ See [handoff notes](docs/handoff.md), [registration state](docs/registration-set
 
 Sign in with your RTU Google account. If you have no saved application, the form scanner opens right away. Choose **Take photo** or **Choose photo**, preview the photo, then select **Scan form**. During development, `/preview/onboarding` opens the scanner without credentials. Use HTTPS or localhost so the browser can verify model checksums. The scanner checks the top of the page and expands the scan when the subject table appears incomplete. Compare the result with the preview, edit errors on screen, or scan another photo.
 
-The scanner downloads software and model assets. It keeps the photo and OCR text in memory. The former form-upload endpoint is disabled. Edits stay on the result screen. Existing application records still use their administrator review flow. Client-side validation is a heuristic. Trusted enrollment verification and account activation must use independent server-side evidence.
+The scanner downloads software and model assets. OCR text and schedule edits stay on the result screen. **Submit for review** sends the applicant’s confirmed name and a private copy of the same photo, with camera metadata removed. The administrator verifies the form and records the academic details before granting access.
 
 ### Models and runtime
 

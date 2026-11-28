@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatStudentName, reviewMeetingSchedule, type Field, type ScanResult, type Subject } from '../lib/scanner/registrationForm'
 import { rules } from '../lib/scanner/registrationFormRules'
+import RegistrationSubmission, { type RegistrationSubmissionProps } from './RegistrationSubmission'
 
 const semesterNames: Record<string, string> = {
   '1S': 'First semester', '2S': 'Second semester', '3S': 'Third semester',
@@ -51,13 +52,16 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
 }) {
   const availableSection = subject.section.value.trim()
   const units = subject.units.value.trim()
+  const validUnits = rules.patterns.subjectUnits.test(units)
   const review = subject.review.filter(key => subject[key].value === original[key].value)
+  if (!validUnits && !review.includes('units')) review.push('units')
 
   if (editing) return <li className="scanner-subject scanner-subject-edit">
     <fieldset className="scanner-edit-grid">
       <legend>{original.code.value}</legend>
       {subjectKeys.map(key => <EditField key={key} label={subjectFields[key]} value={subject[key].value}
-        needsReview={key !== 'code' && review.includes(key)} onChange={value => onChange({ ...subject, [key]: edited(subject[key], value) })} />)}
+        needsReview={key !== 'code' && review.includes(key)} hint={key === 'units' && !validUnits ? 'Enter 1.00, 2.00, 3.00, 4.00, or 5.00.' : undefined}
+        onChange={value => onChange({ ...subject, [key]: edited(subject[key], value) })} />)}
     </fieldset>
     {subject.meetings.map((meeting, index) => {
       const scanned = original.meetings[index]
@@ -68,7 +72,7 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
       return <fieldset key={index} className="scanner-edit-grid">
         <legend>Meeting {index + 1}</legend>
         <EditField label="Schedule" value={meeting.schedule.value} needsReview={schedule.needsReview}
-          hint={schedule.valid ? undefined : 'Enter the day and both times with AM or PM, as shown on the form.'}
+          hint={schedule.valid ? undefined : 'The scanner could not read this schedule. Compare it with the photo if you want to correct it here.'}
           onChange={value => updateMeeting({ ...meeting, schedule: edited(meeting.schedule, value), confirmedAgainstForm: false })} />
         <EditField label="Classroom" value={meeting.classroom.value}
           needsReview={meeting.review.includes('classroom') && meeting.classroom.value === scanned.classroom.value}
@@ -89,16 +93,16 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
       {availableSection && availableSection !== blockSection && <p>Section <span className="font-mono">{availableSection}</span></p>}
       {review.length > 0 && <p className="scanner-review-note">Check {review.map(key => subjectFields[key].toLowerCase()).join(', ')} against the form.</p>}
     </div>
-    {units && <p className="scanner-subject-units">{units} {Number(units) === 1 ? 'unit' : 'units'}</p>}
+    {validUnits && <p className="scanner-subject-units">{units} {units === '1.00' ? 'unit' : 'units'}</p>}
     <ul className="scanner-meetings" aria-label={`Meetings for ${subject.code.value.trim() || original.code.value}`}>
       {subject.meetings.map((meeting, index) => {
         const { schedule, unscheduled, valid, needsReview } = reviewMeetingSchedule(meeting.schedule.value, original.meetings[index].schedule.value, meeting.confirmedAgainstForm)
         const room = meeting.classroom.value.trim()
         const checkRoom = meeting.review.includes('classroom') && meeting.classroom.value === original.meetings[index].classroom.value
         return <li key={index} className="scanner-meeting">
-          {schedule ? <><strong>{schedule.day}</strong><span>{schedule.time}</span></>
+          {schedule ? <><span aria-hidden="true">{schedule.formatted}</span><span className="sr-only">{schedule.day} {schedule.time}</span></>
             : unscheduled && <span>Unscheduled</span>}
-          {needsReview && <span className="scanner-review-note">{valid ? 'Check the edited schedule against the form.' : 'Check meeting time against the form.'}</span>}
+          {needsReview && <span className="scanner-review-note">{valid ? 'Check the edited schedule against the form.' : 'Schedule unreadable.'}</span>}
           {room && !rules.patterns.unscheduled.test(room) && <span className="scanner-room">{room}</span>}
           {checkRoom && <span className="scanner-review-note">Check classroom against the form.</span>}
         </li>
@@ -107,8 +111,8 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
   </li>
 }
 
-export default function RegistrationScanResults({ result, file, expectedNumber, onReset }: {
-  result: ScanResult; file: File; expectedNumber?: string; onReset: () => void;
+export default function RegistrationScanResults({ result, file, expectedNumber, onReset, submission }: {
+  result: ScanResult; file: File; expectedNumber?: string; onReset: () => void; submission?: RegistrationSubmissionProps;
 }) {
   const [details, setDetails] = useState<EditableDetails>(result.extracted)
   const [editing, setEditing] = useState(false)
@@ -124,6 +128,8 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
   const reviewName = !check('name')?.passed && details.studentName?.value === result.extracted.studentName?.value
   const reviewTerm = !check('term')?.passed && details.schoolYear?.value === result.extracted.schoolYear?.value && details.semester?.value === result.extracted.semester?.value
   const reviewTotal = !check('printed-units')?.passed && details.totalUnits?.value === result.extracted.totalUnits?.value
+  const unreadableSchedules = details.subjects.some(subject => subject.meetings.some(meeting =>
+    meeting.review.includes('schedule') && !reviewMeetingSchedule(meeting.schedule.value, '').valid))
   const warnings = [
     (!check('university')?.passed || !check('form')?.passed || !check('program')?.passed) && 'Use a clear photo of your RTU BSIT registration form.',
     !number && numberStatus,
@@ -133,6 +139,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     check('units')?.passed === false && 'The scanned subject units differ from the printed total. Compare both with the form.',
     !details.subjects.length && 'The subject list could not be read. Include the full table in your photo.',
     details.subjects.length > 0 && result.unassignedRows > 0 && 'Some rows could not be assigned to a subject. Compare the subject list with the form.',
+    unreadableSchedules && 'Some schedules are still unreadable. Scan a clearer photo to try them all again.',
   ].filter(Boolean)
 
   useEffect(() => { heading.current?.focus() }, [])
@@ -178,6 +185,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
       </section>}
     </div>
 
+    {submission && <RegistrationSubmission {...submission} file={file} scannedName={name} />}
     <dialog ref={dialog} className="scanner-form-dialog" aria-labelledby="scanner-form-title" onClose={() => viewForm.current?.focus()}>
       <form method="dialog" className="scanner-result-header">
         <h3 id="scanner-form-title">Registration form</h3>

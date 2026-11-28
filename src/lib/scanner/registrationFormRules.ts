@@ -16,6 +16,7 @@ export const rules = {
     courseNumber: /^[A-Z]{2,5}-\d{2}$/,
     term: /^(\d{4})-([123]S|SUM(?:MER)?|MIDYEAR)$/i,
     units: /^\d{1,2}(?:\.\d{1,2})?$/,
+    subjectUnits: /^[1-5]\.00$/,
     section: /^[A-Z]{2,5}-\d{2}-\d{2,4}[A-Z]$/,
     subject: /^[A-Z]{2,}[A-Z0-9]*-?[A-Z]*\d+[A-Z]?$/,
     schedule: /^([MTWHFSU](?:[\s/,]*[MTWHFSU])*)\s*(0?[1-9]|1[0-2]):([0-5]\d)\s*([ap])(?:\.?m\.?)?\s*-\s*(0?[1-9]|1[0-2]):([0-5]\d)\s*([ap])(?:\.?m\.?)?$/i,

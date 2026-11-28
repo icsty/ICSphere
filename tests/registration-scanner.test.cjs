@@ -16,6 +16,7 @@ function load(file, overrides = {}) {
 
 const { validateForm, fuzzyMatch, editDistance, formatStudentName, parseMeetingSchedule, reviewMeetingSchedule } = load('src/lib/scanner/registrationForm.ts')
 const { rules } = load('src/lib/scanner/registrationFormRules.ts')
+const { reviewDraftFromScan } = load('src/lib/scanner/reviewPhoto.ts', { './scanPhoto.ts': {} })
 
 function fixture() {
   const lines = []
@@ -96,15 +97,28 @@ function shiftReading(line, xOffset, yOffset) {
   return { ...line, poly: line.poly.map(([x, y]) => [x + xOffset, y + yOffset]) }
 }
 
-test('subject units preserve 1.00, 2.00, 3.00, and a genuine 0.00', () => {
-  const lines = firstSubjectUnits(referenceFixture(), (line, y) => [{ ...line, text: y === 656 ? '0.00' : line.text }])
-    .map(line => line.text === '24.00' ? { ...line, text: '23.00' } : line)
+test('subject units accept 1.00 through 5.00 and compare against a larger printed total', () => {
+  const lines = referenceFixture().map(line => {
+    const [x, y] = line.poly[0]
+    if (x === 817 && y === 656) return { ...line, text: '4.00' }
+    if (x === 817 && y === 688) return { ...line, text: '5.00' }
+    return line.text === '24.00' ? { ...line, text: '30.00' } : line
+  })
   const result = validateForm(lines, undefined, 2026)
-  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 4), row => [row.code.value, row.units.value]), [
-    ['GE-ELEC14', '3.00'], ['ITP310L', '1.00'], ['ITP310', '2.00'], ['ITP311L', '0.00'],
+  assert.deepEqual(Array.from(result.extracted.subjects.slice(0, 5), row => [row.code.value, row.units.value]), [
+    ['GE-ELEC14', '3.00'], ['ITP310L', '1.00'], ['ITP310', '2.00'], ['ITP311L', '4.00'], ['ITP312', '5.00'],
   ])
   assert.equal(checkPassed(result, 'subject-units'), true)
   assert.equal(checkPassed(result, 'units'), true)
+})
+
+test('subject units outside the printed format require review', () => {
+  for (const text of ['0.00', '6.00', '3', '3.0', '3.50', '03.00']) {
+    const lines = firstSubjectUnits(referenceFixture(), (line, y) => [y === 525 ? { ...line, text } : line])
+    const result = validateForm(lines, undefined, 2026)
+    assert.ok(result.extracted.subjects[0].review.includes('units'), text)
+    assert.equal(checkPassed(result, 'units'), undefined, text)
+  }
 })
 
 test('keeps a visible decimal when it is split into OCR boxes or separated by spaces', () => {
@@ -305,6 +319,19 @@ test('RTU schedule codes H and U parse as Thursday and Sunday', () => {
   assert.equal(subjects[0].meetings[1].day, 'Thursday')
 })
 
+test('scanned schedules use RTU spacing and require a colon in both times', () => {
+  const scan = text => {
+    const lines = referenceFixture().map(line => line.text === 'M 12:30p - 03:30p' ? { ...line, text } : line)
+    return validateForm(lines, undefined, 2026).extracted.subjects.at(-1).meetings[0]
+  }
+  const meeting = scan('m12 : 30 P–03:30PM')
+  assert.equal(meeting.schedule.value, 'M 12:30p - 3:30p')
+  assert.equal(meeting.day, 'Monday')
+  for (const text of ['M 1230p - 3:30p', 'M 12:30p - 330p']) {
+    assert.ok(scan(text).review.includes('schedule'), text)
+  }
+})
+
 test('display names retain form order, initials, accents, and existing mixed case', () => {
   assert.equal(formatStudentName(' CRUZ ,  ALEX A. '), 'Cruz, Alex A.')
   assert.equal(formatStudentName('D’ÁNGELO-SANTOS, ANA B. III'), 'D’Ángelo-Santos, Ana B. III')
@@ -319,6 +346,7 @@ test('meeting display expands RTU day codes and preserves both AM and PM boundar
     const meeting = parseMeetingSchedule(`${code} 11:30a – 01:00p`)
     assert.equal(meeting?.day, day)
     assert.equal(meeting?.time, '11:30 AM – 1:00 PM')
+    assert.equal(meeting?.formatted, `${code} 11:30a - 1:00p`)
   }
   assert.equal(parseMeetingSchedule('M/H 07:30 AM - 09:00a.m.')?.day, 'Monday, Thursday')
   assert.equal(parseMeetingSchedule('U 12:00a - 12:00p')?.time, '12:00 AM – 12:00 PM')
@@ -393,6 +421,23 @@ test('field patterns and fuzzy keyword checks respect the expected form', () => 
   assert.match('U 10:00a - 01:00p', rules.patterns.schedule)
   assert.doesNotMatch('U 13:99a - 01:00p', rules.patterns.schedule)
   assert.doesNotMatch('2026-1234', rules.patterns.studentNumber)
+})
+
+test('administrator review prefills the scanned COR and retains multiple meetings on one subject', () => {
+  const lines = referenceFixture().map(line => line.text === 'S 07:30a - 09:30a' ? { ...line, text: 'S 07:30 - 09:30a' } : line)
+  const draft = reviewDraftFromScan(validateForm(lines, '2026-000011', 2026))
+  assert.equal(draft.corStudentNumber, '2026-000011')
+  assert.equal(draft.corProgramCode, 'BSINFOTECH')
+  assert.equal(draft.academic.schoolYearSemester, '2026-1S')
+  assert.equal(draft.academic.courseNumber, 'ICS-01')
+  assert.equal(draft.academic.section, 'ICS-01-501A')
+  assert.equal(draft.academic.totalUnits, '24.00')
+  assert.equal(draft.academic.subjects.length, 11)
+  assert.equal(draft.academic.subjects[0].units, '3.00')
+  assert.equal(draft.academic.subjects[0].schedule, 'M 7:30a - 9:00a; H 7:30a - 9:00a')
+  assert.equal(draft.academic.subjects[0].classroom, 'E403; N/A')
+  assert.equal(draft.academic.subjects[2].schedule, '')
+  assert.equal(draft.academic.subjects[9].schedule, 'N/A')
 })
 
 test('reference geometry recovers split and off-baseline metadata, 11 subjects, and 24 units', () => {
@@ -513,9 +558,19 @@ test('metadata and full-table retries keep usable readings from the first pass',
   assert.equal(crops[3].area, 1)
 })
 
+test('reads form values when OCR attaches the label separator to a separate value box', () => {
+  const values = ['2026-000011', 'SAMPLE , ROBIN LEE', '2026-1S', '6.00']
+  const form = fixture().map(line => values.includes(line.text) ? { ...line, text: ':' + line.text } : line)
+  const result = validateForm(form, '2026-000011', 2026)
+  assert.equal(result.isValid, true)
+  assert.equal(result.extracted.studentNumber.value, '2026-000011')
+  assert.equal(result.extracted.term.value, '2026-1S')
+  assert.equal(result.extracted.totalUnits.value, '6.00')
+})
+
 test('stops on the first readable mismatched student number', async () => {
-  const wrongForm = fixture().map(line => line.text === '2026-000011' ? { ...line, text: '2026-000012' } : line)
-  const faintNumber = wrongForm.map(line => line.text === '2026-000012' ? { ...line, score: 0.4 } : line)
+  const wrongForm = fixture().map(line => line.text === '2026-000011' ? { ...line, text: ':2026-000012' } : line)
+  const faintNumber = wrongForm.map(line => line.text === ':2026-000012' ? { ...line, score: 0.4 } : line)
   for (const readings of [[wrongForm], [faintNumber, wrongForm]]) {
     const crops = []
     const { scanRegistrationPhoto, StudentNumberMismatchError } = load('src/lib/scanner/scanPhoto.ts', {
@@ -539,7 +594,9 @@ test('a student can retry if the form number stays unreadable', async () => {
     } },
     './engine.ts': { async recognize() { return lines } },
   })
-  await assert.rejects(scanRegistrationPhoto({}, '2026-000011'), { message: /student number could not be read clearly/ })
+  await assert.rejects(scanRegistrationPhoto({}, '2026-000011'), {
+    message: /could not confirm the student number.*Registration\/Assessment Form.*Student Number label/,
+  })
   const preview = await scanRegistrationPhoto({}, undefined)
   assert.equal(preview.extracted.subjects.length, 2)
 })
@@ -558,6 +615,43 @@ test('expands an otherwise valid scan to catch a last meeting below the first cr
   assert.equal(result.isValid, true, JSON.stringify(result.checks))
   assert.equal(result.extracted.subjects.at(-1).meetings.length, 2)
   assert.equal(result.extracted.subjects.at(-1).meetings[1].day, 'Friday')
+})
+
+test('admin review reads a complete table from one full-page pass and rejects a printed identity mismatch', async () => {
+  const lines = referenceFixture(new Date().getFullYear())
+  const areas = []
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage(_file, options) {
+      areas.push(options.area)
+      return { image: { data: new Uint8Array(4) }, pageWidth: 1762, pageHeight: 2047, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+    } },
+    './engine.ts': { async recognize() { return lines } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011', { fullForm: true })
+  assert.equal(result.isValid, true)
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.deepEqual(areas, [1])
+  await assert.rejects(scanRegistrationPhoto({}, '2026-000012', { fullForm: true }), {
+    message: /does not match the institutional email/,
+  })
+})
+
+test('recovers trailing subjects without replacing readable rows from the first crop', async () => {
+  const form = referenceFixture(new Date().getFullYear())
+  const cropped = form.filter(line => line.poly[0][1] < 780)
+  const trailingSchedule = form.find(line => line.text === 'M 12:30p - 03:30p')
+  const expanded = form.filter(line => line !== trailingSchedule)
+    .map(line => line.text === 'Synthetic subject 1' ? { ...line, text: 'Conflicting OCR description' } : line)
+  const readings = [form, cropped, expanded, [trailingSchedule]]
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage() { return { image: { data: new Uint8Array(4) }, pageWidth: 1762, pageHeight: 2047, x: 0, y: 0, scaleX: 1, scaleY: 1 } } },
+    './engine.ts': { async recognize() { return readings.shift() } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011')
+  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(result.extracted.subjects.length, 11)
+  assert.equal(result.extracted.subjects[0].description.value, 'Synthetic subject 1')
+  assert.equal(result.extracted.subjects.at(-1).meetings[0].schedule.value, 'M 12:30p - 3:30p')
 })
 
 test('Units retries recover the three affected rows only from new, complete OCR readings', async () => {
@@ -623,12 +717,72 @@ test('Units retries recover the three affected rows only from new, complete OCR 
     assert.equal(subject.units.confidence, confidence)
     assert.equal(subject.review.includes('units'), false)
   }
-  assert.equal(find(result, 'GE-ELEC14').meetings[0].schedule.value, 'M 07:30a - 09:00a')
+  assert.equal(find(result, 'GE-ELEC14').meetings[0].schedule.value, 'M 7:30a - 9:00a')
   assert.equal(find(result, 'ITP310L').units.value, '')
   assert.equal(find(result, 'ITP310L').review.includes('units'), true)
   assert.equal(find(result, 'ITP312').units.value, '2.00')
   assert.equal(find(result, 'ITP312').units.confidence, 0.57)
   assert.equal(find(result, 'ITP312').review.includes('units'), true)
+})
+
+test('automatically recovers several schedules and a continuation in one focused photo pass', async () => {
+  const form = referenceFixture(new Date().getFullYear())
+  const scheduleLine = y => form.find(line => line.poly[0][0] === 1110 && line.poly[0][1] === y)
+  const first = form.flatMap(line => {
+    const [x, y] = line.poly[0]
+    if (x !== 1110) return [line]
+    if ([525, 592, 624].includes(y)) return []
+    if (y === 558 || y === 656) return [{ ...line, text: line.text.replace('a -', ' -') }]
+    if (y === 880) return [{ ...line, text: 'M 1230p - 330p' }]
+    return [line]
+  })
+  const wider = [
+    ...first.map(line => line.text === 'Synthetic subject 1' ? { ...line, text: 'Conflicting OCR description' } : line),
+    scheduleLine(592),
+  ]
+  const focused = [
+    scheduleLine(525), // Another subject on the first line of the table.
+    scheduleLine(558), // A continuation of that subject.
+    { ...scheduleLine(624), text: 'N/A N/A - N/A' },
+    { ...scheduleLine(656), score: 0.57 },
+    shiftReading(scheduleLine(656), 310, 0), // Outside the Schedule column.
+    { ...shiftReading(scheduleLine(656), 0, -16), text: 'W 10:30a - 12:00p' }, // Between rows.
+    { ...scheduleLine(688), text: 'U 12:30p - 3:30p' }, // Keep the readable first pass.
+    { ...scheduleLine(880), text: 'M 1230p - 330p' },
+  ]
+  const readings = [form, first, wider, focused]
+  const crops = []
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage(_file, options) {
+      const pageWidth = 1762
+      const pageHeight = 2047
+      const x = Math.round((options.horizontal?.[0] ?? 0) * pageWidth)
+      const y = Math.round((options.top ?? 0) * pageHeight)
+      const scale = 1 / (options.upscale ?? 1)
+      crops.push({ ...options, x, y, scale })
+      return { image: { data: new Uint8Array(4) }, pageWidth, pageHeight, x, y, scaleX: scale, scaleY: scale }
+    } },
+    './engine.ts': { async recognize() {
+      const { x, y, scale } = crops.at(-1)
+      return readings.shift().map(line => ({ ...line, poly: line.poly.map(([px, py]) => [(px - x) / scale, (py - y) / scale]) }))
+    } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011')
+  assert.deepEqual(crops.map(crop => Boolean(crop.horizontal)), [true, false, false, true])
+  assert.equal(crops[3].upscale, 2)
+  assert.ok(crops[3].top > 0 && crops[3].area < rules.image.defaultArea && crops[3].x > 1050)
+  const subjects = result.extracted.subjects
+  assert.equal(subjects[0].description.value, 'Synthetic subject 1')
+  assert.deepEqual(Array.from(subjects[0].meetings, meeting => meeting.schedule.value), ['M 7:30a - 9:00a', 'H 7:30a - 9:00a'])
+  assert.equal(subjects[0].meetings[1].day, 'Thursday')
+  assert.equal(subjects[1].meetings[0].schedule.value, 'S 9:30a - 12:30p')
+  assert.equal(subjects[2].meetings[0].unscheduled, true)
+  assert.ok(subjects[3].meetings[0].review.includes('schedule'))
+  assert.equal(subjects[4].meetings[0].schedule.value, 'M 3:30p - 5:30p')
+  const recovered = subjects.at(-1).meetings[0]
+  assert.equal(recovered.schedule.value, 'M 12:30p - 3:30p')
+  assert.equal(recovered.review.includes('schedule'), false)
+  assert.equal(reviewMeetingSchedule(recovered.schedule.value, recovered.schedule.value).needsConfirmation, false)
 })
 
 // Exercise the actual decoder in the pinned SDK bundle without maintaining a second decoder.

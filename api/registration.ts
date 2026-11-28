@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { validateAcademic } from '../src/lib/registration.ts';
+import { maxRegistrationPhotoBytes, validateAcademic, validatePersonal } from '../src/lib/registration.ts';
 import { RTU_PROGRAM_CODE, validateInstitutionalEmail } from '../src/lib/registrationValidation.ts';
 export const config = { maxDuration: 60 };
 export type RegistrationRequest = IncomingMessage & {
@@ -9,12 +10,14 @@ export type RegistrationRequest = IncomingMessage & {
 const projectUrl = 'https://crzgazzspwarsbjvtfsl.supabase.co';
 const bucket = 'registration-documents';
 const maxReviewRequestBytes = 128 * 1024;
+const maxPhotoBase64Length = Math.ceil(maxRegistrationPhotoBytes / 3) * 4;
+const maxSubmissionRequestBytes = maxPhotoBase64Length + 16 * 1024;
 class RequestError extends Error {
     status: number;
     constructor(status: number, message: string) { super(message); this.status = status; }
 }
 async function body(request: RegistrationRequest): Promise<Record<string, unknown>> {
-    if (Number(request.headers['content-length']) > maxReviewRequestBytes)
+    if (Number(request.headers['content-length']) > maxSubmissionRequestBytes)
         throw new RequestError(413, 'The registration request is too large.');
     let value = request.body;
     if (value === undefined) {
@@ -22,12 +25,16 @@ async function body(request: RegistrationRequest): Promise<Record<string, unknow
         let size = 0;
         for await (const chunk of request) {
             size += Buffer.byteLength(chunk);
-            if (size > maxReviewRequestBytes)
+            if (size > maxSubmissionRequestBytes)
                 throw new RequestError(413, 'The registration request is too large.');
             chunks.push(Buffer.from(chunk));
         }
-        value = Buffer.concat(chunks).toString('utf8');
+        value = Buffer.concat(chunks);
     }
+    if (Buffer.isBuffer(value)) value = value.toString('utf8');
+    const size = Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value) ?? '');
+    if (size > maxSubmissionRequestBytes)
+        throw new RequestError(413, 'The registration request is too large.');
     if (typeof value === 'string') {
         try {
             value = JSON.parse(value);
@@ -38,7 +45,23 @@ async function body(request: RegistrationRequest): Promise<Record<string, unknow
     }
     if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new RequestError(400, 'Invalid request.');
-    return value as Record<string, unknown>;
+    const input = value as Record<string, unknown>;
+    if (input.action !== 'submit-for-review' && size > maxReviewRequestBytes)
+        throw new RequestError(413, 'The registration request is too large.');
+    return input;
+}
+
+function submissionPhoto(value: unknown) {
+    if (typeof value !== 'string') throw new RequestError(400, 'Choose your registration photo.');
+    if (value.length > maxPhotoBase64Length)
+        throw new RequestError(413, 'Choose a registration photo up to 3 MB for submission.');
+    if (value.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value))
+        throw new RequestError(400, 'The registration photo could not be read.');
+    const bytes = Buffer.from(value, 'base64');
+    if (bytes.length < 5 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff
+        || bytes.at(-2) !== 0xff || bytes.at(-1) !== 0xd9)
+        throw new RequestError(400, 'The registration photo must be a JPEG image.');
+    return bytes;
 }
 export default async function handler(request: RegistrationRequest, response: ServerResponse) {
     response.setHeader('Cache-Control', 'no-store, private');
@@ -78,10 +101,42 @@ export default async function handler(request: RegistrationRequest, response: Se
         if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || ''))
             throw new RequestError(415, 'Send a JSON request.');
         const input = await body(request);
-        if (input.action === 'screen' || input.action === 'submit' || input.action === 'submit-manual') {
-            throw new RequestError(409, 'Registration form images stay on your device. Use the registration scanner.');
+        if (input.action === 'submit-for-review') {
+            if (admin || (account && (account.role !== 'STUDENT' || account.status !== 'RESTRICTED')))
+                throw new RequestError(403, 'This account cannot submit a registration.');
+            if (typeof input.submissionId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.submissionId))
+                throw new RequestError(400, 'The submission could not be identified.');
+            const submissionId = input.submissionId.toLowerCase();
+            const institutionalEmail = validateInstitutionalEmail(email).value;
+            const personal = validatePersonal(input.personal, institutionalEmail);
+            if (!personal.valid) throw new RequestError(400, Object.values(personal.errors)[0] || 'Check your name details.');
+            const current = await database.from('registration_applications').select('manual_submission_id,status').eq('auth_user_id', user.id).maybeSingle();
+            if (current.error) throw new RequestError(503, 'Registration submission is temporarily unavailable. Please try again.');
+            if (current.data?.manual_submission_id === submissionId) return send(200, { status: current.data.status });
+            if (current.data && current.data.status !== 'rejected')
+                throw new RequestError(409, 'You already have an application. Check your application status.');
+            const bytes = submissionPhoto(input.photo);
+            // Each attempt owns its upload. A concurrent request can only discard its own unused copy.
+            const path = `${user.id}/manual/${randomUUID()}.jpg`;
+            const documents = database.storage.from(bucket);
+            const upload = await documents.upload(path, bytes, { contentType: 'image/jpeg', upsert: false });
+            if (upload.error) throw new RequestError(503, 'The photo could not be uploaded. Try submitting again.');
+            const saved = await database.rpc('registration_submit_manual', {
+                p_auth: user.id, p_email: institutionalEmail, p_submission: submissionId, p_personal: personal.value, p_path: path,
+            });
+            // A network failure can hide a committed write. Remove only copies the database definitively declined.
+            if (saved.data === false || saved.error?.code === 'P0001' || saved.error?.code === 'PGRST202')
+                await documents.remove([path]).catch(() => undefined);
+            if (saved.error || typeof saved.data !== 'boolean') {
+                if (saved.error?.code === 'P0001') throw new RequestError(409, 'The application status changed. Check your status before submitting again.');
+                throw new RequestError(503, 'The submission could not be confirmed. Check your status or try submitting again.');
+            }
+            return send(200, { status: 'pending' });
         }
-        if (['queue', 'detail', 'review'].includes(String(input.action))) {
+        if (input.action === 'screen' || input.action === 'submit' || input.action === 'submit-manual') {
+            throw new RequestError(409, 'Start from the registration scanner to submit your form for review.');
+        }
+        if (['queue', 'detail', 'read-original', 'review'].includes(String(input.action))) {
             if (!admin || !account)
                 throw new RequestError(403, 'Administrator access is required.');
             if (input.action === 'queue') {
@@ -104,6 +159,22 @@ export default async function handler(request: RegistrationRequest, response: Se
                     throw new RequestError(503, 'The registration document could not be opened.');
                 return send(200, { application: result.data, documentUrl: document.data.signedUrl });
             }
+            if (input.action === 'read-original') {
+                const result = await database.from('registration_applications').select('document_path,status,version').eq('id', input.id).single();
+                if (result.error) throw new RequestError(404, 'Application not found.');
+                if (result.data.status !== 'pending' || result.data.version !== input.version)
+                    throw new RequestError(409, 'The application changed. Reopen it to read the current form.');
+                const document = await database.storage.from(bucket).download(result.data.document_path);
+                if (document.error || !document.data?.size || document.data.size > maxRegistrationPhotoBytes)
+                    throw new RequestError(503, 'The registration photo could not be loaded.');
+                const bytes = Buffer.from(await document.data.arrayBuffer());
+                const contentType = bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? 'image/jpeg'
+                    : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : undefined;
+                if (!contentType) throw new RequestError(415, 'Auto-fill requires a JPEG or PNG registration photo.');
+                response.statusCode = 200;
+                response.setHeader('Content-Type', contentType);
+                return response.end(bytes);
+            }
             if (!['approved', 'rejected', 'deactivated'].includes(String(input.decision)) || !Number.isInteger(input.version))
                 throw new RequestError(400, 'Choose a valid review decision.');
             const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
@@ -112,10 +183,12 @@ export default async function handler(request: RegistrationRequest, response: Se
                 throw new RequestError(400, 'Provide a clear reason (5–1000 characters) for rejection or deactivation.');
             let reviewDetails = {};
             if (input.decision === 'approved') {
-                const application = await database.from('registration_applications').select('document_path,manual_submission_id,personal').eq('id', input.id).single();
+                const application = await database.from('registration_applications').select('*').eq('id', input.id).single();
                 if (application.error)
                     throw new RequestError(404, 'Application not found.');
                 if (application.data.manual_submission_id) {
+                    if (input.confirmedAgainstForm !== true)
+                        throw new RequestError(400, 'Confirm you checked the details against the original registration form.');
                     const studentNumber = typeof input.corStudentNumber === 'string' ? input.corStudentNumber.trim() : '';
                     const programCode = typeof input.corProgramCode === 'string' ? input.corProgramCode.trim().toUpperCase() : '';
                     if (studentNumber !== application.data.personal.studentNumber || programCode !== RTU_PROGRAM_CODE)

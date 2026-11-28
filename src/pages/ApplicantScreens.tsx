@@ -3,6 +3,7 @@ import { RefreshCw } from 'lucide-react'
 import type { AuthState } from '../hooks/useAuth'
 import { useRegistrationAccount, type RegistrationState } from '../hooks/useRegistrationAccount'
 import { validateInstitutionalEmail } from '../lib/registrationValidation'
+import { navigate } from '../lib/navigation'
 
 const RegistrationScanner = lazy(() => import('./RegistrationScanner'))
 
@@ -24,7 +25,11 @@ export function Onboarding({ auth, preview, registration }: { auth: AuthState; p
     {state.error && !preview && <div className="registration-feedback" role="alert"><p>{state.error}</p><button className="text-button" disabled={state.loading} onClick={state.refresh}>Retry connection</button></div>}
     <div className="registration-panel">
       <Suspense fallback={<p role="status">Opening the scanner…</p>}>
-        <RegistrationScanner expectedNumber={account.error ? undefined : account.value.split('@')[0]} />
+        <RegistrationScanner expectedNumber={account.error ? undefined : account.value.split('@')[0]}
+          submission={!preview && auth.session && !state.error && state.data?.role === 'STUDENT' ? {
+            token: auth.session.access_token, email: account.value,
+            onSubmitted: () => { state.refresh(); navigate('/verification', true) },
+          } : undefined} />
       </Suspense>
     </div>
     <p className="registration-contact">Need help? <a href="mailto:2024-201182@rtu.edu.ph">Contact ICSphere</a></p>
@@ -39,7 +44,7 @@ export function Verification({ preview, auth, registration }: {
     const state = registration || local;
     const application = state.data?.application;
     const status = application?.status;
-    const copy = { pending: ['Pending administrator review', 'Your application has been submitted.', 'An administrator will review your details and registration form. Student access is locked until approval.'], approved: ['Approved', 'Your student account is approved.', 'You can now access your academic workspace.'], rejected: ['Rejected', 'Your application needs correction.', 'Review the reason below and contact ICSphere about correcting your application.'], deactivated: ['Deactivated', 'Your student access is deactivated.', 'Contact ICSphere if you need help with this decision.'] } as const;
+    const copy = { pending: ['Pending administrator review', 'Your application has been submitted.', 'An administrator will review your details and registration form. Student access is locked until approval.'], approved: ['Approved', 'Your student account is approved.', 'You can now access your academic workspace.'], rejected: ['Rejected', 'Your application needs correction.', 'Read the administrator’s reason below before scanning and submitting your registration again.'], deactivated: ['Deactivated', 'Your student access is deactivated.', 'Contact ICSphere if you need help with this decision.'] } as const;
     return <><header className="applicant-heading"><h1>Application status</h1><p>Track your registration and administrator decision.</p></header><section className="registration-panel status-summary" aria-busy={state.loading}>
     {state.error ? <><h2>Your status could not be loaded</h2><p role="alert">{state.error}</p></> : state.loading ? <><h2>Checking your application…</h2><p role="status">Retrieving your saved registration status.</p></> : application && status ? <><span className={`registration-status registration-status--${status}`}>{copy[status][0]}</span><h2>{copy[status][1]}</h2><p>{copy[status][2]}</p>{application.review_reason && <div className="registration-feedback"><strong>Administrator’s reason</strong><p>{application.review_reason}</p></div>}<dl className="registration-identity"><div><dt>Submitted</dt><dd>{new Date(application.submitted_at).toLocaleString()}</dd></div><div><dt>Student number</dt><dd className="font-mono">{application.personal.studentNumber}</dd></div></dl>{status === 'approved' && <a className="primary-button" href="/dashboard">Open dashboard</a>}{status === 'rejected' && <a className="primary-button" href="/onboarding">Open registration scanner</a>}</> : <><span className="status-label">No application submitted</span><h2>Your registration has not been submitted.</h2><p>Open registration to scan your official RTU form on this device.</p><a className="primary-button" href={`${preview ? '/preview' : ''}/onboarding`}>Continue registration</a></>}
     {!preview && <button className="text-button" disabled={state.loading} onClick={state.refresh}><RefreshCw className="ui-icon" aria-hidden="true"/>{state.loading ? 'Refreshing…' : 'Refresh status'}</button>}

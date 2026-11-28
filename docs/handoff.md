@@ -6,7 +6,7 @@ Local environment files, Node modules, build output, browser screenshots, and Su
 
 Only Supabase project `crzgazzspwarsbjvtfsl` is authorized. Its application schema and private storage were applied on 2026-11-08. The designated contact account has administrator access. Database state is remote and is not copied by Git. Never rerun historical migrations or reset the shared database to set up a clone.
 
-The browser scanner replaces the former COR upload for new applicants. Photos and OCR results remain on-device. Existing application status and administrator review remain available. Student access still requires trusted approval.
+The COR scanner runs in the browser. Submitting sends the photo privately for the existing administrator review. Only an administrator’s saved approval can grant access. See [registration setup](registration-setup.md) for the rollout prerequisite.
 
 Run build, lint, and tests after cloning. Browser tests use a mocked API and synthetic records. A complete real login/upload/approval transaction has not been exercised in production; use isolated staging for persistence and concurrency checks.
 
