@@ -12,6 +12,7 @@ import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
 
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
+const AdminAnnouncements = lazy(() => import('./pages/AdminAnnouncements'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
 const ApprovedProfile = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedProfile })))
 
@@ -52,6 +53,35 @@ function App() {
     if (!signedIn && previousSession.current) navigate('/', true)
     previousSession.current = signedIn
   }, [auth.session, auth.loading, registration.loading, registration.data])
+  
+  // login for alr signed-in users //
+  useEffect(() => {
+  if (
+    route !== '/login' ||
+    auth.loading ||
+    !auth.session ||
+    registration.loading
+  ) {
+    return
+  }
+
+  const destination =
+    registration.data?.role === 'ADMIN'
+      ? '/admin/registrations'
+      : registration.data?.application?.status === 'approved'
+        ? '/dashboard'
+        : registration.data?.application
+          ? '/verification'
+          : '/onboarding'
+
+  navigate(destination, true)
+}, [
+  route,
+  auth.loading,
+  auth.session,
+  registration.loading,
+  registration.data,
+])
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -88,6 +118,68 @@ function App() {
     </main>
   }
 
+  // login-page //
+  if (screen.path === '/login') {
+    return (
+      <main className="route-message login-page">
+        <a className="wordmark" href="/">
+          ICSphere<span className="brand-period">.</span>
+        </a>
+
+        <div className="login-card">
+          <p className="section-kicker">Student portal</p>
+          <h1>Welcome back.</h1>
+          <p>
+            Sign in with your Google account to continue to ICSphere.
+          </p>
+
+          <button
+            className="primary-button"
+            type="button"
+            disabled={!auth.configured || Boolean(auth.action)}
+            onClick={() => void auth.signIn()}
+          >
+            {auth.action === 'signin'
+              ? 'Opening Google…'
+              : 'Continue with Google'}
+          </button>
+
+          {!auth.configured && (
+            <p role="alert">
+              Google sign-in is not configured in this environment.
+            </p>
+          )}
+
+          <p className="auth-message" role="status">
+            {auth.message}
+          </p>
+
+          <a className="text-link" href="/">
+            Back to home
+          </a>
+        </div>
+      </main>
+    )
+  }
+
+  if (screen.path === '/admin/announcements') {
+  return (
+    <>
+      <ApplicantLayout
+        auth={auth}
+        path={screen.path}
+        preview={screen.preview}
+      >
+        <Suspense fallback={<p role="status">Loading announcements manager…</p>}>
+          <AdminAnnouncements />
+        </Suspense>
+      </ApplicantLayout>
+
+      <HelpChat />
+    </>
+  )
+}
+
  if (screen.path === '/admin/registrations') {
   return (
     <>
@@ -101,6 +193,7 @@ function App() {
     </>
   )
 }
+  
 
   if (screen.path === '/onboarding' || screen.path === '/verification') {
   return (

@@ -1,17 +1,82 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { AuthState } from '../hooks/useAuth'
 import { Onboarding, Verification } from './ApplicantScreens'
 
-function PageHeading({ title, description }: { title: string; description: string }) {
-  return <header className="page-heading"><p className="section-kicker">Student workspace</p><h1>{title}</h1><p>{description}</p></header>
+function PageHeading({ title, description }: 
+  { title: string; description: string }) 
+  {
+  return <header className="page-heading">
+    <p className="section-kicker">Student workspace</p>
+    <h1>{title}</h1><p>{description}</p></header>
 }
 
-function EmptyState({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="empty-state"><h3>{title}</h3><p>{children}</p></div>
+function EmptyState({ title, children }: 
+  { title: string; children: ReactNode }) 
+  {
+  return <div className="empty-state">
+    <h3>{title}</h3><p>{children}</p></div>
 }
 
-function Dashboard() {
+
+function Dashboard({ auth }: { auth: AuthState }) {
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const accessToken = auth.session?.access_token
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadAnnouncements() {
+      setLoading(true)
+      setError('')
+
+      try {
+        if (!accessToken) {
+          throw new Error('Please sign in to view academic updates.')
+        }
+
+        const response = await fetch('/api/announcements', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        })
+
+        const data = await response.json()
+
+        if (!response.ok) {
+          throw new Error(data.error || 'Unable to load announcements.')
+        }
+
+        const items: Announcement[] = Array.isArray(data)
+          ? data
+          : data.announcements ?? []
+
+        if (!cancelled) {
+          setAnnouncements(items.slice(0, 3))
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load academic updates.',
+          )
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    void loadAnnouncements()
+
+    return () => {
+      cancelled = true
+    }
+  }, [accessToken])
+
   return (
     <>
       <PageHeading
@@ -59,10 +124,45 @@ function Dashboard() {
             <h2>Academic updates</h2>
           </div>
 
-          <EmptyState title="No announcements yet.">
-            University announcements and important academic updates
-            will appear here.
-          </EmptyState>
+          {loading ? (
+            <EmptyState title="Loading updates">
+              Fetching the latest university announcements.
+            </EmptyState>
+          ) : error ? (
+            <EmptyState title="Unable to load updates">
+              {error}
+            </EmptyState>
+          ) : announcements.length === 0 ? (
+            <EmptyState title="No announcements yet.">
+              Published university announcements will appear here.
+            </EmptyState>
+          ) : (
+            <div className="announcement-list">
+              {announcements.map(announcement => (
+                <article
+                  className="announcement-card"
+                  key={announcement.id}
+                >
+                  <span className={`priority-${announcement.priority}`}>
+                    {announcement.priority}
+                  </span>
+
+                  <h3>{announcement.title}</h3>
+                  <p>{announcement.message}</p>
+
+                  <p className="muted">
+                    {new Date(
+                      announcement.published_at || announcement.created_at,
+                    ).toLocaleDateString('en-PH', {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })}
+                  </p>
+                </article>
+              ))}
+            </div>
+          )}
 
           <a className="text-link" href="/preview/announcements">
             View all announcements →
@@ -88,10 +188,13 @@ function Dashboard() {
 }
 
 
+
 function Schedule() {
   const [view, setView] = useState('Week')
   return <><PageHeading title="My schedule" description="Review your classes and keep extracted details distinguishable from your corrections." />
-    <div className="screen-toolbar"><div className="segmented-control" role="group" aria-label="Schedule view">{['Week', 'List'].map(item => <button key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}</div><span className="muted">No academic term connected</span></div>
+    <div className="screen-toolbar"><div className="segmented-control" role="group" aria-label="Schedule view">{['Week', 'List'].map(item => 
+      <button key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}
+      </div><span className="muted">No academic term connected</span></div>
     <section className="schedule-board" aria-label={`${view} schedule`}>
       {view === 'Week' && <div className="schedule-weekdays" aria-hidden="true">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <span key={day}>{day}</span>)}</div>}
       <EmptyState title="No classes to display">Your extracted schedule will appear here. Original document values will be retained when corrections become available.</EmptyState>
@@ -99,15 +202,183 @@ function Schedule() {
   </>
 }
 
-function Announcements() {
+
+type Announcement = {
+  id: string
+  title: string
+  message: string
+  priority: 'regular' | 'important' | 'urgent'
+  status: 'draft' | 'published'
+  created_at: string
+  published_at?: string | null
+}
+
+function Announcements({ auth }: { auth: AuthState }) {
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
   const [filter, setFilter] = useState('All priorities')
   const [search, setSearch] = useState('')
-  return <><PageHeading title="Announcements" description="Department updates, ordered so important academic information stays in view." />
-    <div className="screen-toolbar"><label className="search-field">Search announcements<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by title or topic" /></label><label className="filter-field">Priority<select value={filter} onChange={event => setFilter(event.target.value)}><option>All priorities</option><option>High priority</option><option>Regular</option></select></label></div>
-    <EmptyState title={search || filter !== 'All priorities' ? 'No connected announcements match these filters' : 'No announcements to display'}>The announcement service is not connected yet. Only administrator-published updates will be shown here.</EmptyState>
-    {(search || filter !== 'All priorities') && <button className="text-button" onClick={() => { setSearch(''); setFilter('All priorities') }}>Clear filters</button>}
-  </>
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  const accessToken = auth.session?.access_token
+
+  useEffect(() => {
+    let cancelled = false
+
+    async function loadAnnouncements() {
+      setLoading(true)
+      setError('')
+
+      try {
+        if (!accessToken) {
+          throw new Error('Please sign in to view announcements.')
+        }
+
+        const response = await fetch('/api/announcements', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        })
+
+        const data = await response.json()
+
+        if (!response.ok) {
+          throw new Error(data.error || 'Unable to load announcements.')
+        }
+
+        if (!cancelled) {
+          setAnnouncements(
+            Array.isArray(data) ? data : data.announcements ?? [],
+          )
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Something went wrong while loading announcements.',
+          )
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+
+    void loadAnnouncements()
+
+    return () => {
+      cancelled = true
+    }
+  }, [accessToken])
+
+  const filteredAnnouncements = announcements.filter(announcement => {
+    const matchesSearch =
+      `${announcement.title} ${announcement.message}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+
+    const matchesPriority =
+      filter === 'All priorities' ||
+      (filter === 'High priority' &&
+        ['important', 'urgent'].includes(announcement.priority)) ||
+      (filter === 'Regular' &&
+        announcement.priority === 'regular')
+
+    return matchesSearch && matchesPriority
+  })
+
+  return (
+    <>
+      <PageHeading
+        title="Announcements"
+        description="Department updates, ordered so important academic information stays in view."
+      />
+
+      <div className="screen-toolbar">
+        <label className="search-field">
+          Search announcements
+          <input
+            type="search"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Search by title or topic"
+          />
+        </label>
+
+        <label className="filter-field">
+          Priority
+          <select
+            value={filter}
+            onChange={event => setFilter(event.target.value)}
+          >
+            <option>All priorities</option>
+            <option>High priority</option>
+            <option>Regular</option>
+          </select>
+        </label>
+      </div>
+
+      {loading ? (
+        <EmptyState title="Loading announcements">
+          Please wait while ICSphere retrieves published updates.
+        </EmptyState>
+      ) : error ? (
+        <EmptyState title="Unable to load announcements">
+          {error}
+        </EmptyState>
+      ) : filteredAnnouncements.length === 0 ? (
+        <EmptyState
+          title={
+            search || filter !== 'All priorities'
+              ? 'No announcements match these filters'
+              : 'No announcements to display'
+          }
+        >
+          Only administrator-published announcements are shown here.
+        </EmptyState>
+      ) : (
+        <div className="announcement-list">
+          {filteredAnnouncements.map(announcement => (
+            <article className="announcement-card" key={announcement.id}>
+              <div className="section-title-row">
+                <h2>{announcement.title}</h2>
+                <span className={`priority-${announcement.priority}`}>
+                  {announcement.priority}
+                </span>
+              </div>
+
+              <p>{announcement.message}</p>
+
+              <p className="muted">
+                Published{' '}
+                {new Date(
+                  announcement.published_at || announcement.created_at,
+                ).toLocaleDateString('en-PH', {
+                  year: 'numeric',
+                  month: 'long',
+                  day: 'numeric',
+                })}
+              </p>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {(search || filter !== 'All priorities') && (
+        <button
+          className="text-button"
+          onClick={() => {
+            setSearch('')
+            setFilter('All priorities')
+          }}
+        >
+          Clear filters
+        </button>
+      )}
+    </>
+  )
 }
+
 
 function Enrollment() {
   return (
@@ -186,9 +457,9 @@ export function StudentScreen({ path, auth, preview }: { path: string; auth: Aut
   switch (path) {
     case '/onboarding': return <Onboarding auth={auth} preview={preview} />
     case '/verification': return <Verification preview={preview} />
-    case '/dashboard': return <Dashboard />
+    case '/dashboard': return <Dashboard auth={auth} />
     case '/schedule': return <Schedule />
-    case '/announcements': return <Announcements />
+    case '/announcements': return <Announcements auth={auth} />
     case '/enrollment': return <Enrollment />
     case '/resources': return <Resources />
     case '/profile': return <Profile auth={auth} />
