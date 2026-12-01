@@ -50,6 +50,7 @@ test('saved application states expose the corresponding action without inventing
     const registration={data:{application:{status,personal:{studentNumber:'2020-000001'},submitted_at:'2026-01-01',review_reason:status==='rejected' ? 'Provide a readable official form.':null}},loading:false,error:'',refresh(){}}
     const html=renderToStaticMarkup(createElement(Verification,{preview:false,auth,registration}))
     assert.match(html,new RegExp(`registration-status--${status}`))
+    assert.doesNotMatch(html, /Refresh status|Retry connection/)
     assert.equal(/href="\/dashboard"/.test(html),status==='approved')
     assert.equal(/href="\/onboarding"/.test(html),status==='rejected')
     if(status==='rejected')assert.match(html,/Provide a readable official form/)

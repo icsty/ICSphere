@@ -224,6 +224,48 @@ th { text-align: left; color: var(--secondary-foreground); font-size: var(--text
 th, td { padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
 tbody tr:hover { background: var(--surface-muted); }
 tr[aria-selected="true"] { background: var(--primary-subtle); }
+
+.approved-schedule { container-type: inline-size; }
+.approved-schedule .approved-schedule-heading { margin-bottom: var(--space-4); }
+.approved-schedule-heading > p:last-child { margin-block-start: var(--space-2); }
+.approved-schedule-note { margin: 0 0 var(--space-3); color: var(--muted-foreground); }
+.approved-schedule-scroll {
+  max-block-size: clamp(16rem, 62dvh, 40rem);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.approved-schedule-table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.approved-schedule-table th, .approved-schedule-table td { vertical-align: top; }
+.approved-schedule-table thead th { position: sticky; inset-block-start: 0; z-index: 1; }
+.approved-schedule-table thead th:first-child { width: 36%; }
+.approved-schedule-table thead th:nth-child(2) { width: 24%; }
+.approved-schedule-table thead th:last-child { width: 5rem; }
+.approved-schedule-table tbody th { background: transparent; color: var(--foreground); font-size: var(--text-body); }
+.approved-schedule-table tbody tr:last-child > * { border-bottom: 0; }
+.approved-schedule-table tr > :last-child { text-align: end; font-variant-numeric: tabular-nums; }
+.approved-schedule-name { display: block; font-weight: 600; }
+.approved-schedule-code { display: block; color: var(--muted-foreground); font-size: var(--text-caption); }
+.approved-schedule-list { display: none; margin: 0; padding: 0; list-style: none; }
+.approved-schedule-list > li { padding: var(--space-4); }
+.approved-schedule-list > li + li { border-top: 1px solid var(--border); }
+.approved-schedule-list dl {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--space-2) var(--space-4);
+  margin: var(--space-3) 0 0;
+}
+.approved-schedule-list dt { color: var(--muted-foreground); }
+.approved-schedule-list dd { margin: 0; }
+
+@container (max-width: 640px) {
+  .approved-schedule-table { display: none; }
+  .approved-schedule-list { display: block; }
+}
+
 dialog, .dropdown-panel { border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--space-6); background: var(--surface); color: var(--foreground); box-shadow: var(--shadow-popover); }
 dialog { max-width: min(560px, calc(100vw - 32px)); }
 dialog::backdrop { background: var(--overlay); }
@@ -456,7 +498,6 @@ dialog::backdrop { background: var(--overlay); }
 .registration-status--approved { color: var(--success); background: var(--success-subtle); }
 .registration-status--rejected, .registration-status--deactivated { color: var(--danger); background: var(--danger-subtle); }
 .registration-panel.status-summary h2 { font-size: var(--text-subsection); }
-.registration-panel.status-summary > .text-button { margin-top: var(--space-4); }
 .registration-review-toolbar { display: flex; align-items: flex-end; gap: var(--space-4); justify-content: space-between; }
 .registration-review-list { list-style: none; padding: 0; margin-block: var(--space-6); }
 .registration-review-list li { display: flex; justify-content: space-between; align-items: center; gap: var(--space-4); border-bottom: 1px solid var(--border); padding-block: var(--space-5); }
