@@ -265,6 +265,17 @@ test('only administrators can read the original pending photo for the current ap
 
 const submissionId='00000000-0000-4000-8000-000000000003'
 const submission={action:'submit-for-review',submissionId,personal,photo:Buffer.from([255,216,255,224,255,217]).toString('base64')}
+test('confirmed given names, middle name, and suffix reach the administrator application separately',async()=>{
+  const api=server()
+  const confirmed={...personal,firstName:'Ana María',middleName:'Santos',suffix:'III'}
+  const result=await api.request({...submission,personal:confirmed})
+  assert.equal(result.status,200)
+  assert.equal(result.body.status,'pending')
+  const [,rpc,args]=api.calls.find(call=>call[0]==='rpc')
+  assert.equal(rpc,'registration_submit_manual')
+  assert.deepEqual({...args.p_personal},confirmed)
+})
+
 test('signed-in RTU student submits a private photo for pending manual review',async()=>{
   const api=server()
   const result=await api.request({...submission,academic:{subjects:[]},status:'approved'})

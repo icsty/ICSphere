@@ -67,6 +67,12 @@ function recoverTrailingSubjects(original: TableRead, expanded: TableRead) {
   return true
 }
 
+function mergeDescriptionReadings(target: TableRead, subject: Subject, source: TableRead, other: Subject, otherIsFirst: boolean) {
+  const existing = target.cellRetries?.get(subject)?.find(retry => retry.field === 'description')
+  const reading = source.cellRetries?.get(other)?.find(retry => retry.field === 'description')
+  if (existing && reading) existing.merge(reading, otherIsFirst)
+}
+
 function recoverTableFields(original: TableRead, expanded: TableRead) {
   const codes = expanded.subjects.map(subject => subject.code.value)
   if (new Set(codes).size !== codes.length) return
@@ -79,7 +85,8 @@ function recoverTableFields(original: TableRead, expanded: TableRead) {
   if (matches.some(index => index < 0)) return
   for (const [index, subject] of original.subjects.entries()) {
     const candidate = expanded.subjects[matches[index]]
-    for (const key of subject.review.filter(field => !candidate.review.includes(field))) {
+    mergeDescriptionReadings(original, subject, expanded, candidate, false)
+    for (const key of subject.review.filter(field => field !== 'description' && !candidate.review.includes(field))) {
       if (key === 'units' && rules.patterns.subjectUnits.test(subject.units.value) && subject.units.value !== candidate.units.value) continue
       if (key === 'section' && rules.patterns.section.test(subject.section.value) && subject.section.value !== candidate.section.value
         && !(candidate.section.value.length === subject.section.value.length + 1 && candidate.section.value.endsWith(subject.section.value))) continue
@@ -173,14 +180,19 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   const expanded = !options.fullForm && needsExpanded ? await tryScanArea(1) : undefined
   if (expanded) {
     recoverMetadata(expanded)
+    const artifactReadings = [...first.table.artifactReadings, ...expanded.table.artifactReadings]
     const originalTable = scoreForm(first, studentNumber, currentYear)
     const widerTable = scoreForm({ ...first, table: expanded.table }, studentNumber, currentYear)
     if (improvesTable(originalTable, widerTable)) {
       expanded.table.scheduleRetry?.apply(firstReading.lines)
+      const widerCodes = expanded.table.subjects.map(subject => subject.code.value)
       for (const subject of expanded.table.subjects) {
         const previous = first.table.subjects.filter(row => row.code.value === subject.code.value)
         if (previous.length !== 1) continue
-        for (const key of ['code', 'description', 'units', 'section'] as const) subject[key] = retainReading(previous[0][key], subject[key])
+        if (widerCodes.indexOf(subject.code.value) === widerCodes.lastIndexOf(subject.code.value)) {
+          mergeDescriptionReadings(expanded.table, subject, first.table, previous[0], true)
+        }
+        for (const key of ['code', 'units', 'section'] as const) subject[key] = retainReading(previous[0][key], subject[key])
       }
       first.table = expanded.table
     } else {
@@ -189,6 +201,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
       recoverTableFields(first.table, expanded.table)
       if (recoverTrailingSubjects(first.table, expanded.table)) trailingScheduleRetry = expanded.table.scheduleRetry
     }
+    first.table.artifactReadings = artifactReadings
   }
 
   if (studentNumber && !confirmedNumber && !options.fullForm) {
@@ -220,7 +233,13 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   if (first.table.cellRetries) for (const retries of first.table.cellRetries.values()) for (const retry of retries) {
     if (!retry.needed()) continue
     await tryColumnRetry([retry], 2, retry.field === 'schedule')
-    if (retry.field === 'description' && retry.needed()) await tryColumnRetry([retry], 2, true)
+    if (retry.field === 'description') {
+      if (retry.needed()) await tryColumnRetry([retry], 2, true)
+      const closer = retry.closer()
+      if (closer) await tryColumnRetry([closer], 3)
+      const conflictCrop = retry.conflictCrop()
+      if (conflictCrop) await tryColumnRetry([conflictCrop], 4)
+    }
   }
   const { nameRetry } = first
   const name = first.metadata.studentName

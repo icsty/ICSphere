@@ -29,6 +29,7 @@ const { default: LandingPage } = load('src/pages/LandingPage.tsx')
 const { StudentScreen } = load('src/pages/StudentScreens.tsx')
 const { ApplicantLayout } = load('src/components/ApplicantLayout.tsx')
 const { Onboarding, Verification } = load('src/pages/ApplicantScreens.tsx')
+const { default: RegistrationScanResults } = load('src/pages/RegistrationScanResults.tsx')
 const { default: ApprovedProfile } = load('src/pages/ApprovedProfile.tsx')
 const auth = { session: null, loading: false, action: null, configured: true, message: '', signIn() {}, signOut() {} }
 
@@ -103,6 +104,63 @@ test('institutional accounts open the scanner without a personal-details step', 
   assert.match(html, /<h1>Scan your registration form<\/h1>/)
   assert.match(html, /Opening the scanner/)
   assert.doesNotMatch(html, /<form|registration-steps|Personal details|Google account|<dt>Program<\/dt>|BSINFOTECH|Continue to scanner|Application submitted|Application approved/)
+})
+
+function renderScanReview(overrides = {}, scheduleStatus = 'pending', submission) {
+  const field = (value, rawText = value) => ({ value, rawText, confidence: 0.95 })
+  const subject = {
+    code: field('TEST101'), description: field('Recovered subject description', 'Recoveredsubject description'),
+    units: field('3.00'), section: field('ICS-01-501A'), review: [],
+    meetings: [{
+      schedule: field('N/A', 'N/A - N/A - N/A'), scheduleReadings: [field('N/A', 'N/A - N/A - N/A')],
+      classroom: field('N/A'), day: null, scheduleStatus, classroomStatus: 'unassigned',
+      scheduleIssue: scheduleStatus === 'review' ? 'conflicting' : null,
+      review: scheduleStatus === 'review' ? ['schedule'] : [],
+    }],
+  }
+  const checks = ['university', 'form', 'program', 'identity', 'name', 'term', 'printed-units', 'course-number', 'units', 'ocr']
+    .map(id => ({ id, passed: true, reason: 'Check passed.' }))
+    .concat({ id: 'labels', passed: false, reason: 'Check missing registration fields.' })
+  const result = {
+    isValid: true, confidence: 0.95, checks, extracted: { subjects: [subject] },
+    failureReasons: ['Check missing registration fields.'], unassignedRows: 0, tableArtifactReadings: [], ...overrides,
+  }
+  return renderToStaticMarkup(createElement(RegistrationScanResults, { result, file: {}, onReset() {}, submission }))
+}
+
+test('valid pending and unassigned statuses and a recovered description render without review warnings', () => {
+  const html = renderScanReview()
+  assert.match(html, /Scan completed/)
+  assert.match(html, /<h4>Recovered subject description<\/h4>/)
+  assert.match(html, /Schedule Pending/)
+  assert.match(html, /Classroom Unassigned/)
+  assert.doesNotMatch(html, /badge--warning|scanner-review-note|scanner-warnings|Some rows could not be assigned/)
+})
+
+test('a genuinely unresolved row or conflicting schedule keeps its review indicator', () => {
+  const row = renderScanReview({ unassignedRows: 1 })
+  assert.match(row, /badge--warning/)
+  assert.match(row, /Some rows could not be assigned to a subject/)
+  const schedule = renderScanReview({}, 'review')
+  assert.match(schedule, /badge--warning/)
+  assert.match(schedule, /Schedule readings disagree/)
+  assert.match(schedule, /Classroom Unassigned/)
+  assert.doesNotMatch(schedule, /Check classroom against the form/)
+})
+
+test('registration confirmation receives split name fields and keeps the raw OCR name available', () => {
+  const html = renderScanReview({ extracted: {
+    subjects: [], studentName: { value: 'CUNANAN, JADE ALLOSADA', rawText: 'CUNANAN, JADEALLOSADA', confidence: 0.96 },
+  } }, 'pending', {
+    email: '2026-000011@rtu.edu.ph', token: 'synthetic', eligible: true, previousApplication: null,
+    onConfirmed() {}, onLockChange() {},
+  })
+  assert.match(html, /Last name<input[^>]*value="Cunanan"/)
+  assert.match(html, /Given name\(s\)<input[^>]*value="Jade"/)
+  assert.match(html, /Middle name \(optional\)<input[^>]*value="Allosada"/)
+  assert.match(html, /Suffix \(optional\)<input[^>]*value=""/)
+  assert.match(html, /CUNANAN, JADEALLOSADA/)
+  assert.match(html, /These name fields match my registration form/)
 })
 
 test('navigation uses browser history and emits route updates without fragments', () => {

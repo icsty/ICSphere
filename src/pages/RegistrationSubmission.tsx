@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { maxRegistrationPhotoBytes, registrationRequest, RegistrationRequestError, validatePersonal,
   type AccountStatus, type Application, type PersonalDetails, type RegistrationAccount } from '../lib/registration'
+import { splitRegistrationName, type Field } from '../lib/scanner/registrationForm'
 
 type ApplicationSnapshot = Pick<Application, 'id' | 'version' | 'submitted_at'>
 
@@ -47,6 +48,7 @@ const nameFields = {
   lastName: 'Last name', firstName: 'Given name(s)', middleName: 'Middle name (optional)', suffix: 'Suffix (optional)',
 } as const
 const nameKeys = Object.keys(nameFields) as (keyof typeof nameFields)[]
+type NameReview = { source: Field | undefined; fields: Pick<PersonalDetails, keyof typeof nameFields>; confirmed: boolean }
 
 async function submissionPhoto(file: File) {
   const image = await createImageBitmap(file).catch(() => {
@@ -80,7 +82,7 @@ async function submissionPhoto(file: File) {
 
 export default function RegistrationSubmission({ token, email, eligible, previousApplication, onConfirmed, onLockChange, file, scannedName }: RegistrationSubmissionProps & {
   file: File
-  scannedName: string
+  scannedName?: Field
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -91,17 +93,18 @@ export default function RegistrationSubmission({ token, email, eligible, previou
   const submissionId = useRef<string | undefined>(undefined)
   const pending = useRef<PendingSubmission | null>(null)
   const [feedback, setFeedback] = useState<SubmissionFeedback>({ stage: 'idle' })
-  const [personal, setPersonal] = useState<PersonalDetails | null>(null)
+  const [nameReview, setNameReview] = useState<NameReview | null>(null)
+  const nameReviewId = useId()
   const { stage } = feedback
   const busy = stage === 'preparing' || stage === 'sending' || stage === 'checking'
   const needsCheck = stage === 'unconfirmed'
   const canRetry = stage === 'ready-to-retry'
-  const comma = scannedName.indexOf(',')
-  const details = personal ?? {
-    lastName: comma < 0 ? '' : scannedName.slice(0, comma).trim(),
-    firstName: comma < 0 ? '' : scannedName.slice(comma + 1).trim(),
-    middleName: '', suffix: '', studentNumber: email.split('@')[0],
-  }
+  const review = nameReview?.source === scannedName ? nameReview : null
+  const { needsReview: ambiguousName, ...suggestedName } = splitRegistrationName(scannedName)
+  const name = review?.fields ?? suggestedName
+  const mustConfirmName = ambiguousName && !review?.confirmed
+  const nameFieldsDisabled = busy || needsCheck || canRetry || !eligible
+  const details = { ...name, studentNumber: email.split('@')[0] }
 
   useEffect(() => () => attempt.current?.abort(), [])
   useEffect(() => {
@@ -117,6 +120,10 @@ export default function RegistrationSubmission({ token, email, eligible, previou
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (attempt.current || (canRetry ? !pending.current : !eligible || pending.current)) return
+    if (!canRetry && mustConfirmName) {
+      setFeedback({ stage: 'error', message: 'Confirm your name fields against the registration form.' })
+      return
+    }
     const valid = canRetry ? undefined : validatePersonal(details, email)
     if (valid && !valid.valid) {
       setFeedback({ stage: 'error', message: Object.values(valid.errors)[0] || 'Check your name details.' })
@@ -214,13 +221,22 @@ export default function RegistrationSubmission({ token, email, eligible, previou
         <h3 id="registration-submit-title">Submit your registration</h3>
         <p>Check your name as printed on the form. Submitting sends a private copy of this photo to the administrator, who will verify your registration and schedule.</p>
         <p>Student number <span className="font-mono">{email.split('@')[0]}</span></p>
-        <fieldset className="registration-name-grid" disabled={busy || needsCheck || canRetry || !eligible}>
+        {scannedName?.rawText && (ambiguousName || scannedName.rawText !== scannedName.value) &&
+          <p className="scanner-caption">OCR name <span>{scannedName.rawText}</span></p>}
+        {mustConfirmName && <p className="scanner-feedback" id={nameReviewId}>Check how your name is split. Keep all given names together and enter a middle name only if it appears on your form.</p>}
+        <fieldset className="registration-name-grid" disabled={nameFieldsDisabled}>
           <legend className="sr-only">Name on the registration form</legend>
           {nameKeys.map(key => <label key={key}>{nameFields[key]}
             <input value={details[key]} required={key === 'lastName' || key === 'firstName'} maxLength={key === 'suffix' ? 20 : 80}
-              onChange={event => setPersonal({ ...details, [key]: event.target.value })} />
+              onChange={event => setNameReview({ source: scannedName, fields: { ...name, [key]: event.target.value }, confirmed: false })} />
           </label>)}
         </fieldset>
+        {ambiguousName && <label className="scanner-edit-confirmation">
+          <input type="checkbox" required checked={Boolean(review?.confirmed)} disabled={nameFieldsDisabled}
+            aria-describedby={mustConfirmName ? nameReviewId : undefined}
+            onChange={event => setNameReview({ source: scannedName, fields: name, confirmed: event.target.checked })} />
+          These name fields match my registration form.
+        </label>}
         {feedback.stage === 'error' && <p className="scanner-feedback" role="alert">{feedback.message}</p>}
         {feedback.stage === 'unconfirmed' && <div className="scanner-feedback" role="alert">
           <strong>Submission could not be confirmed</strong>

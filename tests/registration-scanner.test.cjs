@@ -14,7 +14,7 @@ function load(file, overrides = {}) {
   return exported
 }
 
-const { validateForm, parseForm, scoreForm, fuzzyMatch, editDistance, corroborateStudentName, formatStudentName, parseMeetingSchedule, reviewMeetingSchedule,
+const { validateForm, parseForm, scoreForm, fuzzyMatch, editDistance, corroborateStudentName, formatStudentName, splitRegistrationName, parseMeetingSchedule, reviewMeetingSchedule,
   requireScheduleAgreement } = load('src/lib/scanner/registrationForm.ts')
 const { rules } = load('src/lib/scanner/registrationFormRules.ts')
 const { reviewDraftFromScan } = load('src/lib/scanner/reviewPhoto.ts', { './scanPhoto.ts': {} })
@@ -328,6 +328,31 @@ test('continuation rows attach meeting slots and N/A independently marks a pendi
   assert.equal(subjects[1].units.value, '3.00')
 })
 
+test('small punctuation artifacts do not count as subject rows or break a continuation', () => {
+  const lines = fixture()
+  const anchor = lines.find(line => line.text === 'Synthetic Networking Laboratory')
+  const artifact = offset => {
+    const [x, start] = anchor.poly[0]
+    const y = start + offset
+    return { text: ':!', score: 0.31, poly: [[x, y], [x + 9, y], [x + 9, y + 8], [x, y + 8]] }
+  }
+  const result = validateForm([...lines, artifact(13), artifact(66)], undefined, 2026)
+  assert.equal(result.unassignedRows, 0)
+  assert.equal(checkPassed(result, 'subjects'), true)
+  assert.equal(checkPassed(result, 'units'), true)
+  assert.equal(result.extracted.subjects[0].meetings.length, 2)
+  assert.deepEqual(Array.from(result.tableArtifactReadings, reading => reading.rawText), [':!', ':!'])
+})
+
+test('a real row without a readable subject code still requires association', () => {
+  const lines = pngReferenceFixture().filter(line => line.text !== 'GE08')
+  const result = validateForm(lines, undefined, 2026)
+  assert.equal(result.unassignedRows, 1)
+  assert.equal(result.extracted.subjects.length, 10)
+  assert.equal(checkPassed(result, 'subjects'), false)
+  assert.equal(result.tableArtifactReadings.length, 0)
+})
+
 test('RTU schedule codes H and U parse as Thursday and Sunday', () => {
   const lines = fixture().map(line => line.text.startsWith('M 07:30a')
     ? { ...line, text: 'U 07:30a - 09:00a' } : line)
@@ -356,6 +381,48 @@ test('display names retain form order, initials, accents, and existing mixed cas
   assert.equal(formatStudentName('Cruz, Maria Vi'), 'Cruz, Maria Vi')
   assert.equal(formatStudentName('cruz, alex a.'), 'Cruz, Alex A.')
   assert.equal(formatStudentName('CRUZ ALEX A.'), 'Cruz Alex A.')
+})
+
+test('registration name suggestions separate the given and middle names on both RTU samples', () => {
+  for (const [rawText, lastName, firstName, middleName] of [
+    ['CUNANAN, JADE ALLOSADA', 'Cunanan', 'Jade', 'Allosada'],
+    ['ROSELL, QUEENIE ARENA', 'Rosell', 'Queenie', 'Arena'],
+  ]) {
+    const field = Object.freeze({ value: rawText, rawText, confidence: 0.96 })
+    assert.deepEqual({ ...splitRegistrationName(field) }, { lastName, firstName, middleName, suffix: '', needsReview: true })
+    assert.equal(field.rawText, rawText)
+  }
+})
+
+test('registration name suggestions preserve optional middle names, initials, and suffixes', () => {
+  for (const [value, lastName, firstName, middleName, suffix, needsReview] of [
+    ['DELA CRUZ, ANNE-MARIE', 'Dela Cruz', 'Anne-Marie', '', '', false],
+    ['D’ÁNGELO-SANTOS, ANA B. III', 'D’Ángelo-Santos', 'Ana', 'B.', 'III', true],
+    ['SANTOS, JUAN MIGUEL R., JR.', 'Santos', 'Juan Miguel', 'R.', 'Jr.', false],
+    ['SANTOS JR., JUAN', 'Santos', 'Juan', '', 'Jr.', false],
+    ['RAMOS, ANA, IV', 'Ramos', 'Ana', '', 'IV', false],
+    ['CRUZ, MARIA Vi', 'Cruz', 'Maria', 'Vi', '', true],
+  ]) {
+    assert.deepEqual({ ...splitRegistrationName({ value, rawText: value, confidence: 0.94 }) },
+      { lastName, firstName, middleName, suffix, needsReview }, value)
+  }
+})
+
+test('ambiguous names retain all words and require confirmation', () => {
+  for (const [value, firstName, middleName] of [
+    ['CRUZ, MARY JANE', 'Mary', 'Jane'],
+    ['CRUZ, MARY JANE REYES', 'Mary Jane Reyes', ''],
+    ['RIVERA, ANA DE LOS SANTOS', 'Ana De Los Santos', ''],
+    ['CRUZ MARY JANE', '', ''],
+  ]) {
+    const field = { value, rawText: value, confidence: 0.95 }
+    const suggestion = splitRegistrationName(field)
+    assert.equal(suggestion.firstName, firstName)
+    assert.equal(suggestion.middleName, middleName)
+    assert.equal(suggestion.needsReview, true)
+    assert.equal(field.rawText, value)
+  }
+  assert.equal(splitRegistrationName({ value: 'CRUZ, MARY', rawText: 'CRUZ, MARY', confidence: 0.71 }).needsReview, true)
 })
 
 test('meeting display expands RTU day codes and preserves both AM and PM boundaries', () => {
@@ -427,6 +494,46 @@ test('garbled pending markers and classroom N/A are preserved as independent evi
   assert.equal(tentative.classroomStatus, 'unassigned')
 })
 
+test('credible N/A markers survive weak separator boxes and preserve the original reading', () => {
+  const lines = pngReferenceFixture()
+  const schedule = lines.find(line => line.text === 'N/A N/A - N/A')
+  const room = lines.find(line => line.poly[0][1] === schedule.poly[0][1] && line.text === 'N/A')
+  const period = line => {
+    const right = Math.max(...line.poly.map(([x]) => x))
+    return { ...line, text: '.', score: 0.33, poly: line.poly.map(([, y], index) => [right + (index === 1 || index === 2 ? 6 : 2), y]) }
+  }
+  const { table } = parseForm(lines.map(line => line === schedule ? { ...line, text: 'N∕A. N/A — N/A' }
+    : line === room ? { ...line, text: 'N ⁄ A' } : line).concat([period(schedule), period(room)]), 901, 2026)
+  requireScheduleAgreement(table)
+  const meeting = table.subjects.find(subject => subject.code.value === 'ITP314').meetings[0]
+  assert.equal(meeting.scheduleStatus, 'pending')
+  assert.equal(meeting.day, null)
+  assert.equal(meeting.schedule.value, 'N/A')
+  assert.equal(meeting.schedule.rawText, 'N∕A. N/A — N/A .')
+  assert.equal(meeting.classroomStatus, 'unassigned')
+  assert.equal(meeting.classroom.value, 'N/A')
+  assert.equal(meeting.classroom.rawText, 'N ⁄ A .')
+  assert.equal(meeting.review.length, 0)
+})
+
+test('a pending schedule stays normal after a weak time candidate but a credible time conflict needs review', () => {
+  const lines = referenceFixture()
+  const marker = lines.find(line => line.text === 'N/A N/A - N/A')
+  const { table } = parseForm(lines, 1762, 2026)
+  const meeting = table.subjects.find(subject => subject.code.value === 'ITP314').meetings[0]
+  table.scheduleRetry.apply([{ ...marker, text: 'W 01:30p - 04:30p', score: 0.71 }], true)
+  requireScheduleAgreement(table)
+  assert.equal(meeting.scheduleStatus, 'pending')
+  assert.equal(meeting.review.includes('schedule'), false)
+  assert.ok(meeting.scheduleReadings.some(reading => reading.rawText === 'W 01:30p - 04:30p'))
+  table.scheduleRetry.apply([{ ...marker, text: 'W 01:30p - 04:30p', score: 0.94 }], true)
+  requireScheduleAgreement(table)
+  assert.equal(meeting.scheduleIssue, 'conflicting')
+  assert.equal(meeting.scheduleStatus, 'review')
+  assert.equal(meeting.classroomStatus, 'unassigned')
+  assert.equal(meeting.day, null)
+})
+
 test('GE08 Wednesday and ITP313 Saturday corroborate compact OCR punctuation from both PNG passes', () => {
   const form = pngReferenceFixture()
   const variants = {
@@ -489,18 +596,221 @@ test('description retries use subject row geometry and keep damaged or worse rea
   assert.ok(architectureRetry.top > labRetry.top)
   labRetry.apply([architecture])
   assert.equal(subjects[0].description.rawText, '')
-  labRetry.apply([{ ...lab, text: 'Fundamentals of Database Systenns Laboraton' }])
-  labRetry.apply([{ ...lab, text: 'Fundamentalsof Database Systernis Laboratory' }])
+  labRetry.apply([{ ...lab, text: 'Fundamentals of Database Systems Laboraton' }])
+  labRetry.apply([{ ...lab, text: 'Fundamentalsof DatabaseSystemisLaboratory' }])
   assert.equal(subjects[0].description.value, '')
   assert.ok(subjects[0].review.includes('description'))
   assert.match(subjects[0].description.rawText, /Laboraton/)
-  assert.match(subjects[0].description.rawText, /Systernis/)
+  assert.match(subjects[0].description.rawText, /DatabaseSystemisLaboratory/)
   architectureRetry.apply([{ ...architecture, text: 'Systems Integration and Architecture' }])
   architectureRetry.apply([{ ...architecture, text: 'Systems Integrationand Architecture', score: 0.9 }])
   assert.equal(subjects[1].description.value, 'Systems Integration and Architecture')
   assert.equal(architectureRetry.needed(), false)
   architectureRetry.apply([{ ...architecture, text: 'Integrated subjects', score: 0.2 }])
   assert.equal(subjects[1].description.value, 'Systems Integration and Architecture')
+})
+
+function descriptionFixture(code, syntheticText) {
+  const form = pngReferenceFixture()
+  const box = form.find(line => line.text === syntheticText)
+  const { table } = parseForm(form.filter(line => line !== box), 901, 2026)
+  const subject = table.subjects.find(row => row.code.value === code)
+  const retry = table.cellRetries.get(subject).find(item => item.field === 'description')
+  const reading = (text, score = 0.95) => ({ ...box, text, score })
+  return { subject, retry, reading, box }
+}
+
+test('description candidates retain overlapping evidence without letting duplicates add support or lower confidence', () => {
+  const { subject, retry, reading } = descriptionFixture('ITP312', 'Synthetic subject 5')
+  const complete = 'Systems Integration and Architecture'
+  const joined = 'Systems Integrationand Architecture'
+  retry.apply([reading(complete), reading(complete, 0.49), reading('Damaged text', 0.53)])
+  retry.apply([reading(joined, 0.71)])
+  assert.equal(subject.description.value, '')
+  assert.ok(subject.review.includes('description'))
+  retry.apply([reading(joined, 0.94)])
+  assert.equal(subject.description.value, complete)
+  assert.equal(subject.description.confidence, 0.95)
+  assert.equal(subject.description.rawText, `${complete} ${complete} Damaged text\n${joined}\n${joined}`)
+})
+
+test('a detached weak box can be excluded only when another pass reads the clean description', () => {
+  const { subject, retry, reading, box } = descriptionFixture('ITP312', 'Synthetic subject 5')
+  const complete = 'Systems Integration and Architecture'
+  const joined = 'Systems Integrationand Architecture'
+  const right = Math.max(...box.poly.map(([x]) => x))
+  const fragment = { ...reading('1', 0.49), poly: box.poly.map(([, y], index) => [right + (index === 0 || index === 3 ? 7 : 12), y]) }
+  retry.apply([reading(complete), fragment])
+  retry.apply([reading(joined), fragment])
+  retry.apply([reading(joined, 0.71)])
+  assert.equal(subject.description.value, '')
+  assert.ok(subject.review.includes('description'))
+  retry.apply([reading(joined, 0.94)])
+  assert.equal(subject.description.value, complete)
+  assert.equal(subject.description.confidence, 0.95)
+  assert.equal(subject.description.rawText, `${complete} 1\n${joined} 1\n${joined}\n${joined}`)
+})
+
+test('candidate recovery keeps contiguous and credible extra words in the reading', () => {
+  const complete = 'Systems Integration and Architecture'
+  for (const [gap, confidence] of [[0, 0.49], [7, 0.88]]) {
+    const { subject, retry, reading, box } = descriptionFixture('ITP312', 'Synthetic subject 5')
+    const right = Math.max(...box.poly.map(([x]) => x))
+    const extra = { ...reading('Laboratory', confidence), poly: box.poly.map(([, y], index) =>
+      [right + gap + (index === 0 || index === 3 ? 0 : 24), y]) }
+    retry.apply([reading(complete), extra])
+    retry.apply([reading(complete)])
+    assert.equal(subject.description.value, '')
+    assert.ok(subject.review.includes('description'))
+    assert.match(subject.description.rawText, /Laboratory/)
+  }
+})
+
+test('a weak overlapping box stays as evidence without displacing the original table description', () => {
+  const form = pngReferenceFixture()
+  const original = form.find(line => line.text === 'Synthetic subject 5')
+  const duplicate = { ...original, text: 'Damaged text', score: 0.6 }
+  const { table } = parseForm([...form, duplicate], 901, 2026)
+  const row = table.subjects.find(subject => subject.code.value === 'ITP312')
+  assert.equal(row.description.value, original.text)
+  assert.equal(row.description.confidence, original.score)
+  assert.match(row.description.rawText, /Damaged text/)
+  assert.ok(!row.review.includes('description'))
+})
+
+test('later passes can agree using separate word boxes after a credible outlier', () => {
+  const { subject, retry, reading, box } = descriptionFixture('ITP312', 'Synthetic subject 5')
+  const complete = 'Systems Integration and Architecture'
+  retry.apply([reading('Systems Integration and Architecturg')])
+  retry.apply([reading('Systems Integrationand Architecture', 0.94)])
+  let left = box.poly[0][0]
+  const wordBoxes = complete.split(' ').map(word => {
+    const right = left + word.length * 5
+    const poly = box.poly.map(([, y], index) => [index === 0 || index === 3 ? left : right, y])
+    left = right + 4
+    return { ...reading(word, 0.91), poly }
+  })
+  retry.apply(wordBoxes)
+  assert.equal(subject.description.value, complete)
+  assert.equal(subject.description.confidence, 0.91)
+  assert.ok(!subject.review.includes('description'))
+})
+
+test('description recovery leaves incompatible word boundaries for review', () => {
+  const { subject, retry, reading } = descriptionFixture('ITP312', 'Synthetic subject 5')
+  retry.apply([reading('Database Systems')])
+  retry.apply([reading('Data baseSystems')])
+  assert.equal(subject.description.value, '')
+  assert.ok(subject.review.includes('description'))
+})
+
+test('a clipped phrase cannot become the recovered description through partial agreement', () => {
+  const { subject, retry, reading } = descriptionFixture('ITP312', 'Synthetic subject 5')
+  retry.apply([reading('Database Systems')])
+  retry.apply([reading('Database Systems Laboratory')])
+  retry.apply([reading('Database Systems Management')])
+  assert.equal(subject.description.value, '')
+  assert.ok(subject.review.includes('description'))
+})
+
+test('the wider page and one focused reading can corroborate a missing subject description', async () => {
+  const form = pngReferenceFixture(new Date().getFullYear())
+  const arch = form.find(line => line.text === 'Synthetic subject 5')
+  const joined = 'Systems Integrationand Architecture'
+  const complete = 'Systems Integration and Architecture'
+  const wide = form.map(line => line === arch ? { ...arch, text: joined } : line)
+  const readings = [form.filter(line => line !== arch), wide, wide, [{ ...arch, text: complete }]]
+  const crops = []
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage(_file, options) {
+      crops.push(options)
+      return { image: { data: new Uint8Array(4) }, pageWidth: 901, pageHeight: 886, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+    } },
+    './engine.ts': { async recognize() { return readings.shift() } },
+  })
+  const result = await scanRegistrationPhoto({}, undefined)
+  const row = result.extracted.subjects.find(subject => subject.code.value === 'ITP312')
+  assert.equal(row.description.value, complete)
+  assert.equal(row.description.rawText, [joined, complete].join('\n'))
+  assert.ok(!row.review.includes('description'))
+  assert.equal(crops.length, 4)
+})
+
+test('the scanner uses one closer retry when different partial readings corroborate a complete description', async () => {
+  const year = new Date().getFullYear()
+  const form = pngReferenceFixture(year)
+  const lab = form.find(line => line.text === 'Synthetic subject 4')
+  const first = 'Fundamentals of Database Systems Laboraton'
+  const second = 'Fundamentalsof DatabaseSystemisLaboratory'
+  const complete = 'Fundamentals of Database Systems Laboratory'
+  const readings = [form.filter(line => line !== lab), form, [{ ...lab, text: first }], [{ ...lab, text: second }], [{ ...lab, text: complete }]]
+  const crops = []
+  const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+    './image.ts': { async prepareImage(_file, options) {
+      crops.push(options)
+      return { image: { data: new Uint8Array(4) }, pageWidth: 901, pageHeight: 886, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+    } },
+    './engine.ts': { async recognize() { return readings.shift() } },
+  })
+  const result = await scanRegistrationPhoto({}, '2026-000011', { fullForm: true })
+  const row = result.extracted.subjects.find(subject => subject.code.value === 'ITP311L')
+  assert.equal(row.description.value, complete)
+  assert.equal(row.description.rawText, [first, second, complete].join('\n'))
+  assert.ok(!row.review.includes('description'))
+  assert.deepEqual(crops.slice(2).map(crop => [crop.upscale, crop.backgroundRemoval]), [[2, false], [2, true], [3, false]])
+  assert.ok(crops[4].top > crops[2].top && crops[4].area < crops[2].area)
+  assert.deepEqual(crops[4].horizontal, crops[2].horizontal)
+})
+
+test('the scanner tries a wider high-resolution description crop only for unresolved credible disagreements', async () => {
+  const form = pngReferenceFixture(new Date().getFullYear())
+  const lab = form.find(line => line.text === 'Synthetic subject 4')
+  const complete = 'Fundamentals of Database Systems Laboratory'
+  const left = 'Fundamentals of Database Systenis Laborator'
+  const right = 'Fundamentals of DatabaseSysternisLaboratory'
+  for (const [score, extra, expected] of [[0.94, complete, complete], [0.94, 'Unrelated reading', ''], [0.71, complete, '']]) {
+    const readings = [form.filter(line => line !== lab), form,
+      [{ ...lab, text: left }], [{ ...lab, text: right, score }], [{ ...lab, text: complete }], [{ ...lab, text: extra }]]
+    // In the low-confidence case, the tight crop returns no reading.
+    if (score < rules.minOcrConfidence) readings[4] = []
+    const crops = []
+    const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
+      './image.ts': { async prepareImage(_file, options) {
+        crops.push(options)
+        return { image: { data: new Uint8Array(4) }, pageWidth: 901, pageHeight: 886, x: 0, y: 0, scaleX: 1, scaleY: 1 }
+      } },
+      './engine.ts': { async recognize() { return readings.shift() } },
+    })
+    const result = await scanRegistrationPhoto({}, '2026-000011', { fullForm: true })
+    const row = result.extracted.subjects.find(subject => subject.code.value === 'ITP311L')
+    assert.equal(row.description.value, expected)
+    assert.equal(row.review.includes('description'), !expected)
+    const closerCrops = crops.slice(2)
+    assert.deepEqual(closerCrops.map(crop => crop.upscale), score >= rules.minOcrConfidence ? [2, 2, 3, 4] : [2, 2, 3])
+    if (score >= rules.minOcrConfidence) {
+      const [first, , tight, wider] = closerCrops
+      assert.deepEqual(wider.horizontal, first.horizontal)
+      assert.ok(wider.top < tight.top && wider.area > tight.area)
+      assert.equal(row.description.rawText, [left, right, complete, extra].join('\n'))
+    }
+  }
+})
+
+test('the extra description crop changes geometry when upscaling is capped', () => {
+  const form = pngReferenceFixture().map(line => ({ ...line, poly: line.poly.map(([x, y]) => [x * 4, y * 4]) }))
+  const lab = form.find(line => line.text === 'Synthetic subject 4')
+  const { table } = parseForm(form.filter(line => line !== lab), 901 * 4, 2026)
+  const row = table.subjects.find(subject => subject.code.value === 'ITP311L')
+  const retry = table.cellRetries.get(row).find(item => item.field === 'description')
+  retry.apply([{ ...lab, text: 'Fundamentals of Database Systenis Laborator' }])
+  retry.apply([{ ...lab, text: 'Fundamentals of DatabaseSysternisLaboratory' }])
+  assert.ok(retry.right - retry.left > rules.image.maxSide / 2)
+  const extra = retry.conflictCrop()
+  const tight = retry.closer()
+  assert.equal(extra.left, retry.left)
+  assert.equal(extra.right, retry.right)
+  assert.ok(retry.top < extra.top && extra.top < tight.top)
+  assert.ok(tight.bottom < extra.bottom && extra.bottom < retry.bottom)
 })
 
 test('clipped sections require a supported rereading in their own cell', () => {

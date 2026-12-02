@@ -91,14 +91,28 @@ function edited(field: Field | undefined, value: string): Field {
 
 const rawSchedule = (meeting: Subject['meetings'][number]) => [...new Set(meeting.scheduleReadings.map(reading => reading.rawText))].join(' / ')
 
+function scheduleReview(meeting: EditableMeeting, scanned: Subject['meetings'][number]) {
+  return reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm, scanned.scheduleStatus === 'review')
+}
+
+function roomStatus(meeting: EditableMeeting, scanned: Subject['meetings'][number]) {
+  return meeting.classroom.value === scanned.classroom.value ? scanned.classroomStatus : classroomState(meeting.classroom.value)
+}
+
+function subjectReview(subject: EditableSubject, original: Subject) {
+  const review = original.review.filter(key => subject[key].value === original[key].value)
+  if (!rules.patterns.subjectUnits.test(subject.units.value.trim()) && !review.includes('units')) review.push('units')
+  if (!subject.description.value.trim() && !review.includes('description')) review.push('description')
+  return review
+}
+
 function SubjectRow({ subject, original, blockSection, editing, onChange }: {
   subject: EditableSubject; original: Subject; blockSection?: string; editing: boolean; onChange: (next: EditableSubject) => void;
 }) {
   const availableSection = subject.section.value.trim()
   const units = subject.units.value.trim()
   const validUnits = rules.patterns.subjectUnits.test(units)
-  const review = subject.review.filter(key => subject[key].value === original[key].value)
-  if (!validUnits && !review.includes('units')) review.push('units')
+  const review = subjectReview(subject, original)
 
   if (editing) return <li className="scanner-subject scanner-subject-edit">
     <fieldset className="scanner-edit-grid">
@@ -110,7 +124,7 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
     </fieldset>
     {subject.meetings.map((meeting, index) => {
       const scanned = original.meetings[index]
-      const schedule = reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm, scanned.scheduleStatus === 'review')
+      const schedule = scheduleReview(meeting, scanned)
       const updateMeeting = (next: EditableMeeting) => onChange({
         ...subject, meetings: subject.meetings.map((item, position) => position === index ? next : item),
       })
@@ -121,7 +135,7 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
           hint={schedule.needsReview ? 'Compare the schedule with the photo. Enter N/A if it is pending.' : undefined}
           onChange={value => updateMeeting({ ...meeting, schedule: edited(meeting.schedule, value), confirmedAgainstForm: false })} />
         <EditField label="Classroom" value={meeting.classroom.value}
-          needsReview={meeting.review.includes('classroom') && meeting.classroom.value === scanned.classroom.value}
+          needsReview={roomStatus(meeting, scanned) === 'review'}
           rawText={scanned.classroom.rawText !== meeting.classroom.value ? scanned.classroom.rawText : undefined}
           onChange={value => updateMeeting({ ...meeting, classroom: edited(meeting.classroom, value) })} />
         {schedule.needsConfirmation && <label className="scanner-edit-confirmation">
@@ -146,15 +160,15 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
     <ul className="scanner-meetings" aria-label={`Meetings for ${subject.code.value.trim() || original.code.value}`}>
       {subject.meetings.map((meeting, index) => {
         const scanned = original.meetings[index]
-        const { schedule, unscheduled, needsReview } = reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm, scanned.scheduleStatus === 'review')
+        const { schedule, unscheduled, needsReview } = scheduleReview(meeting, scanned)
         const room = meeting.classroom.value.trim()
-        const roomState = room === scanned.classroom.value ? scanned.classroomStatus : classroomState(room)
+        const roomState = roomStatus(meeting, scanned)
         return <li key={index} className="scanner-meeting">
           {needsReview ? <span className="scanner-review-note">{scanned.scheduleIssue === 'conflicting' ? 'Schedule readings disagree.' : 'Schedule needs review.'}</span>
             : schedule ? <><span aria-hidden="true">{schedule.formatted}</span><span className="sr-only">{schedule.day} {schedule.time}</span></>
-            : unscheduled && <span>Schedule pending</span>}
+            : unscheduled && <span>Schedule Pending</span>}
           {roomState === 'assigned' && <span className="scanner-room">{room}</span>}
-          {roomState === 'unassigned' && <span className="scanner-room">Classroom unassigned</span>}
+          {roomState === 'unassigned' && <span className="scanner-room">Classroom Unassigned</span>}
           {roomState === 'review' && <span className="scanner-review-note">Check classroom against the form.</span>}
         </li>
       })}
@@ -179,8 +193,12 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
   const reviewName = !check('name')?.passed && details.studentName?.value === result.extracted.studentName?.value
   const reviewTerm = !check('term')?.passed && details.schoolYear?.value === result.extracted.schoolYear?.value && details.semester?.value === result.extracted.semester?.value
   const reviewTotal = !check('printed-units')?.passed && details.totalUnits?.value === result.extracted.totalUnits?.value
-  const unreadableSchedules = details.subjects.some(subject => subject.meetings.some(meeting =>
-    meeting.scheduleStatus === 'review' && !meeting.confirmedAgainstForm))
+  const unreadableSchedules = details.subjects.some((subject, index) => subject.meetings.some((meeting, slot) =>
+    scheduleReview(meeting, result.extracted.subjects[index].meetings[slot]).needsReview))
+  const subjectWarnings = details.subjects.some((subject, index) => {
+    const original = result.extracted.subjects[index]
+    return subjectReview(subject, original).length > 0 || subject.meetings.some((meeting, slot) => roomStatus(meeting, original.meetings[slot]) === 'review')
+  })
   const warnings = [
     (!check('university')?.passed || !check('form')?.passed || !check('program')?.passed) && 'Use a clear photo of your RTU BSIT registration form.',
     !number && numberStatus,
@@ -188,12 +206,14 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     reviewName && 'Check the full name against the form.',
     reviewTerm && 'Check the school year and semester against the form.',
     reviewTotal && 'Check the printed total units against the form.',
+    check('course-number')?.passed === false && 'Check that the course number is visible on the form.',
+    result.confidence < rules.minScore && 'The overall form match is too low. Review the fields or retake the photo.',
     check('units')?.passed === false && 'The scanned subject units differ from the printed total. Compare both with the form.',
     !details.subjects.length && 'The subject list could not be read. Include the full table in your photo.',
     details.subjects.length > 0 && result.unassignedRows > 0 && 'Some rows could not be assigned to a subject. Compare the subject list with the form.',
     unreadableSchedules && 'Some schedules need review. Compare the OCR readings with your form.',
   ].filter(Boolean)
-  const needsReview = !result.isValid || result.failureReasons.length > 0 || warnings.length > 0
+  const needsReview = warnings.length > 0 || subjectWarnings || identity?.passed === false
 
   useEffect(() => { heading.current?.focus() }, [])
 
@@ -244,7 +264,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
       </section>}
     </div>
 
-    {submission && <RegistrationSubmission {...submission} file={file} scannedName={name} onLockChange={locked => {
+    {submission && <RegistrationSubmission {...submission} file={file} scannedName={details.studentName} onLockChange={locked => {
       setSubmissionLocked(locked)
       submission.onLockChange(locked)
     }} />}
