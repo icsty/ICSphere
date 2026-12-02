@@ -10,7 +10,7 @@ import { ApplicantLayout } from './components/ApplicantLayout'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
-
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const AdminAnnouncements = lazy(() => import('./pages/AdminAnnouncements'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
@@ -48,7 +48,7 @@ function App() {
     if (auth.loading || (auth.session && registration.loading)) return
     const signedIn = Boolean(auth.session)
     if (signedIn && !previousSession.current && readRoute(window.location.pathname) === '/') {
-      navigate(registration.data?.role === 'ADMIN' ? '/admin/registrations' : registration.data?.application?.status === 'approved' ? '/dashboard' : registration.data?.application ? '/verification' : '/onboarding', true)
+      navigate(registration.data?.role === 'ADMIN' ? '/admin' : registration.data?.application?.status === 'approved' ? '/dashboard' : registration.data?.application ? '/verification' : '/onboarding', true)
     }
     if (!signedIn && previousSession.current) navigate('/', true)
     previousSession.current = signedIn
@@ -161,6 +161,25 @@ function App() {
       </main>
     )
   }
+
+if (screen.path === '/admin') {
+  return (
+    <>
+      <ApplicantLayout
+        auth={auth}
+        path={screen.path}
+        preview={false}
+      >
+        <Suspense fallback={<p role="status">Loading admin dashboard…</p>}>
+          <AdminDashboard />
+        </Suspense>
+      </ApplicantLayout>
+
+      <HelpChat />
+    </>
+  )
+}
+
 
   if (screen.path === '/admin/announcements') {
   return (

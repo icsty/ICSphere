@@ -8,6 +8,7 @@ export const studentPages = [
 ] as const
 
 export const adminPages = [
+  { path: '/admin', label: 'Dashboard' },
   { path: '/admin/registrations', label: 'Registration review' },
   { path: '/admin/announcements', label: 'Manage announcements' },
 ] as const
