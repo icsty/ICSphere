@@ -56,12 +56,6 @@ function Resources() {
   </>
 }
 
-function Profile({ auth }: { auth: AuthState }) {
-  return <><PageHeading title="My profile" description="Your account identity and academic information, kept in one place." />
-    <div className="screen-columns"><section className="form-panel"><h2>Account details</h2><dl className="profile-details"><div><dt>Google account</dt><dd>{auth.session?.user.email || 'No account connected in preview'}</dd></div><div><dt>Student name</dt><dd>Not verified</dd></div><div><dt>Student number</dt><dd>Not verified</dd></div><div><dt>Program</dt><dd>Awaiting academic verification</dd></div><div><dt>Academic term</dt><dd>Not connected</dd></div></dl></section><aside className="context-panel"><h2>Your information</h2><p>Academic details will come from your verified registration. Profile changes and photo uploads are not available yet.</p><p>This preview does not save preferences or change your account.</p></aside></div>
-  </>
-}
-
 export function StudentScreen({ path, auth, preview }: { path: string; auth: AuthState; preview: boolean }) {
   switch (path) {
     case '/onboarding': return <Onboarding auth={auth} preview={preview} />
@@ -71,7 +65,6 @@ export function StudentScreen({ path, auth, preview }: { path: string; auth: Aut
     case '/announcements': return <Announcements />
     case '/enrollment': return <Enrollment />
     case '/resources': return <Resources />
-    case '/profile': return <Profile auth={auth} />
     default: return null
   }
 }

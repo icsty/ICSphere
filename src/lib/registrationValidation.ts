@@ -27,6 +27,17 @@ export function validateStudentName(input: unknown): FieldValidation {
   return { value, error: null }
 }
 
+export const maxPreferredNameLength = 60
+
+export function validatePreferredName(input: unknown): FieldValidation {
+  if (typeof input !== 'string') return { value: '', error: 'Enter a preferred name or leave it blank.' }
+  if (!input.trim()) return { value: '', error: null }
+  if (input.trim().length > maxPreferredNameLength) {
+    return { value: '', error: `Keep your preferred name within ${maxPreferredNameLength} characters.` }
+  }
+  return validateStudentName(input)
+}
+
 export function validateStudentNumber(input: unknown, institutionalEmail?: unknown): FieldValidation {
   const value = typeof input === 'string' ? input.trim() : ''
   if (!RTU_STUDENT_NUMBER_PATTERN.test(value)) {

@@ -33,7 +33,7 @@ function server(options={}){
   const application=options.application||null
   const database={auth:{getUser:async token=>{calls.push(['auth',token]);return {data:{user:options.invalidSession ? null:user},error:options.invalidSession ? {}:null}}},from(table){const query={select(){return query},eq(){return query},order(){return query},range(){return query},update(value){calls.push(['update',table,value]);return query},async maybeSingle(){return {data:table==='users' ? options.account||null:table==='registration_applications' ? application:null,error:options.schemaError && table!=='users' ? {}:null}},async single(){return {data:table==='registration_applications' ? {...application,document_path:'private/test.png'}:{id:'test'},error:null}}};return query},rpc:async(name,args)=>{calls.push(['rpc',name,args]);return {data:options.rpcData??true,error:options.rpcError||null}},storage:{from(){return {upload:async (path,_bytes,metadata)=>{calls.push(['upload',path,metadata]);return {error:options.uploadError||null}},remove:async paths=>{calls.push(['remove',paths]);return {error:null}},download:async path=>{calls.push(['download',path]);return options.documentAvailable?{data:new Blob([options.documentBytes??'original']),error:null}:{data:null,error:{}}}}}}}
   const env={SUPABASE_URL:'https://crzgazzspwarsbjvtfsl.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'synthetic-server-key',...options.env}
-  const {default:handler}=load('api/registration.ts',{'@supabase/supabase-js':{createClient:()=>database},env,fetch:options.fetch})
+  const {default:handler}=load('api/registration.ts',{'@supabase/supabase-js':{createClient:options.createClient || (()=>database)},env,fetch:options.fetch})
   async function request(action,headers={}){
     const request={method:action ? 'POST':'GET',headers:{authorization:'Bearer synthetic-token','content-type':'application/json',...headers},body:action}
     let result
@@ -57,10 +57,183 @@ test('API rejects another project and missing schema without reporting successfu
   assert.equal(api.calls.length,0)
   assert.equal((await server({schemaError:true}).request()).status,503)
 })
-test('approved application also requires an ACTIVE persisted account',async()=>{
+test('approved application requires a persisted ACTIVE STUDENT account',async()=>{
   const application={status:'approved',personal,academic}
-  assert.equal((await server({application:{...application},account:{role:'STUDENT',status:'RESTRICTED'}}).request()).body.application.status,'deactivated')
+  for (const account of [null, {role:'STUDENT',status:'RESTRICTED'}, {role:'STUDENT',status:'DEACTIVATED'}, {role:'OTHER',status:'ACTIVE'}, {role:'ADMIN',status:'ACTIVE'}]) {
+    const {body}=await server({application,account}).request()
+    assert.equal(body.application.status,'deactivated')
+    assert.equal(body.role,account?.role==='ADMIN' ? 'ADMIN' : 'STUDENT')
+  }
   assert.equal((await server({application:{...application},account:{role:'STUDENT',status:'ACTIVE'}}).request()).body.application.status,'approved')
+})
+
+test('applicant status and rejection feedback remain available without student access', async () => {
+  for (const status of ['pending', 'rejected', 'deactivated']) {
+    const application = { status, personal, review_reason: status === 'rejected' ? 'Please submit a clearer registration form.' : null }
+    const result = await server({ application, account: { role: 'STUDENT', status: 'RESTRICTED' } }).request()
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.body.application, application)
+  }
+})
+
+function profileServer() {
+  const students = ['first', 'second'].map((token, index) => {
+    const id = `00000000-0000-4000-8000-00000000000${index + 1}`
+    const user = {
+      id, email: `2020-00000${index + 1}@rtu.edu.ph`, email_confirmed_at: '2026-01-01',
+      identities: [{ provider: 'google' }], app_metadata: { provider: 'google' },
+    }
+    return {
+      token, user, account: { role: 'STUDENT', status: 'ACTIVE' },
+      application: { id: token, status: 'approved', personal: { firstName: token }, document_path: `${id}/form.jpg` },
+      document: Buffer.from([0xff, 0xd8, 0xff, index, 0xff, 0xd9]),
+    }
+  })
+  const writes = []
+  const downloads = []
+  let rlsUnavailable = false
+  const publishableKey = 'synthetic-publishable-key'
+
+  function createClient(_url, key, options) {
+    const scoped = key === publishableKey
+    if (!scoped) assert.equal(key, 'synthetic-server-key')
+    const database = {
+      from(table) {
+        const filters = new Map()
+        let fields
+        return {
+          select(columns) { fields = columns.split(','); return this },
+          eq(column, value) { filters.set(column, value); return this },
+          async maybeSingle() {
+            assert.ok(filters.has('auth_user_id'))
+            const student = students.find(candidate => candidate.user.id === filters.get('auth_user_id'))
+            if (scoped) {
+              assert.equal(table, 'registration_applications')
+              assert.deepEqual(fields, ['document_path'])
+              assert.equal(filters.get('status'), 'approved')
+              if (student?.token !== await options.accessToken() || student?.application?.status !== 'approved') return { data: null }
+            }
+            const row = table === 'users' ? student?.account : student?.application
+            return { data: row ? Object.fromEntries(fields.filter(field => field in row).map(field => [field, row[field]])) : null }
+          },
+        }
+      },
+    }
+    if (scoped) return {
+      ...database,
+      async rpc(name) {
+        assert.equal(name, 'is_approved_student')
+        if (rlsUnavailable) return { error: { code: 'synthetic' } }
+        const token = await options.accessToken()
+        const student = students.find(candidate => candidate.token === token)
+        return { data: student?.account.role === 'STUDENT' && student.account.status === 'ACTIVE' && student.application?.status === 'approved' }
+      },
+    }
+    return {
+      ...database,
+      auth: {
+        async getUser(token) { return { data: { user: students.find(student => student.token === token)?.user } } },
+        admin: {
+          async updateUserById(id, attributes) {
+            writes.push({ id, attributes: structuredClone(attributes) })
+            const student = students.find(candidate => candidate.user.id === id)
+            Object.assign(student.user.app_metadata, attributes.app_metadata)
+            return { data: { user: student.user } }
+          },
+        },
+      },
+      storage: {
+        from(bucket) {
+          assert.equal(bucket, 'registration-documents')
+          return { async download(path) {
+            downloads.push(path)
+            const owner = students.find(student => student.application?.document_path === path)
+            return { data: new Blob([owner?.document ?? '']) }
+          } }
+        },
+      },
+    }
+  }
+
+  const api = server({ createClient, env: { VITE_SUPABASE_PUBLISHABLE_KEY: publishableKey } })
+  return {
+    students, writes, downloads, setRlsUnavailable() { rlsUnavailable = true },
+    request: (token, action) => api.request(action, { authorization: `Bearer ${token}` }),
+  }
+}
+
+test('profile writes validate the single editable field and persist only to the authenticated owner', async () => {
+  const api = profileServer()
+  const [first, second] = api.students
+  const edit = { action: 'update-profile', preferredName: '  Ána  ' }
+  for (const changes of [{ studentNumber: '2020-000002' }, { userId: second.user.id }, { status: 'approved' }, { preferredName: '<script>' }, { preferredName: 'X'.repeat(61) }]) {
+    assert.equal((await api.request(first.token, { ...edit, ...changes })).status, 400)
+  }
+  assert.equal(api.writes.length, 0)
+  assert.deepEqual((await api.request(first.token, edit)).body, { preferredName: 'Ána' })
+  assert.deepEqual(api.writes, [{ id: first.user.id, attributes: { app_metadata: { icsphere_preferred_name: 'Ána' } } }])
+  assert.equal((await api.request(first.token)).body.preferredName, 'Ána')
+  assert.equal((await api.request(second.token)).body.preferredName, undefined)
+  assert.equal(first.user.app_metadata.provider, 'google')
+  assert.deepEqual((await api.request(first.token, { ...edit, preferredName: '' })).body, { preferredName: '' })
+  assert.equal((await api.request(first.token)).body.preferredName, undefined)
+})
+
+test('two approved students can only retrieve their own profile and private document', async () => {
+  const api = profileServer()
+  for (const [student, other] of [api.students, [...api.students].reverse()]) {
+    const { body } = await api.request(student.token)
+    assert.equal(body.application.id, student.application.id)
+    assert.equal(body.application.document_path, undefined)
+    assert.equal((await api.request(student.token, { action: 'read-own-original', id: other.application.id })).status, 400)
+    assert.equal((await api.request(student.token, { action: 'read-own-original', path: other.application.document_path })).status, 400)
+    const document = await api.request(student.token, { action: 'read-own-original' })
+    assert.equal(document.status, 200)
+    assert.deepEqual(document.body, student.document)
+    assert.equal(document.headers['Content-Type'], 'image/jpeg')
+    assert.equal(document.headers['Cache-Control'], 'no-store, private')
+    assert.equal(document.headers['Content-Disposition'], 'attachment')
+  }
+  assert.deepEqual(api.downloads, api.students.map(({ application }) => application.document_path))
+  const [first, second] = api.students
+  first.application.document_path = second.application.document_path
+  assert.equal((await api.request(first.token, { action: 'read-own-original' })).status, 404)
+  first.application.document_path = `${first.user.id}/../${second.application.document_path}`
+  assert.equal((await api.request(first.token, { action: 'read-own-original' })).status, 404)
+  assert.equal(api.downloads.length, 2)
+})
+
+test('student document responses handle saved image and PDF formats without serving unknown content', async () => {
+  const api = profileServer()
+  const [student] = api.students
+  student.document = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  const action = { action: 'read-own-original' }
+  assert.equal((await api.request(student.token, action)).headers['Content-Type'], 'image/png')
+  student.document = Buffer.from('%PDF-1.7\n')
+  const pdf = await api.request(student.token, action)
+  assert.equal(pdf.headers['Content-Type'], 'application/pdf')
+  assert.deepEqual(pdf.body, student.document)
+  student.document = Buffer.from('<svg/>')
+  assert.equal((await api.request(student.token, action)).status, 415)
+})
+
+test('profile actions fail closed for missing approval, wrong roles, and unavailable RLS', async () => {
+  for (const status of ['pending', 'rejected', 'deactivated', null, 'wrong-role', 'inactive', 'rls-unavailable', 'signed-out']) {
+    const api = profileServer()
+    const [student] = api.students
+    if (status === 'rls-unavailable') api.setRlsUnavailable()
+    else if (status === 'wrong-role') student.account.role = 'ADMIN'
+    else if (status === 'inactive') student.account.status = 'DEACTIVATED'
+    else if (status === null) student.application = null
+    else if (status !== 'signed-out') student.application.status = status
+    const token = status === 'signed-out' ? 'unrecognized' : student.token
+    for (const action of [{ action: 'read-own-original' }, { action: 'update-profile', preferredName: 'Ani' }]) {
+      const expected = status === 'signed-out' ? 401 : status === 'rls-unavailable' ? 503 : 403
+      assert.equal((await api.request(token, action)).status, expected, status)
+    }
+    assert.equal(api.downloads.length, 0)
+    assert.equal(api.writes.length, 0)
+  }
 })
 test('removed document-processing actions cannot create or submit applications',async()=>{
  const api=server()

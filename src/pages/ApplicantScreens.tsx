@@ -3,6 +3,7 @@ import type { AuthState } from '../hooks/useAuth'
 import { useRegistrationAccount, type RegistrationState } from '../hooks/useRegistrationAccount'
 import { validateInstitutionalEmail } from '../lib/registrationValidation'
 import { navigate } from '../lib/navigation'
+import { formatRegistrationTimestamp } from '../lib/registration'
 
 const RegistrationScanner = lazy(() => import('./RegistrationScanner'))
 
@@ -68,7 +69,8 @@ export function Verification({ preview, auth, registration }: {
                     <p>{application.review_reason}</p>
                 </div>}
                 <dl className="registration-identity">
-                    <div><dt>Submitted</dt><dd>{new Date(application.submitted_at).toLocaleString()}</dd></div>
+                    <div><dt>Submitted</dt><dd>{formatRegistrationTimestamp(application.submitted_at)}</dd></div>
+                    {status === 'approved' && <div><dt>Approved on</dt><dd>{formatRegistrationTimestamp(application.reviewed_at)}</dd></div>}
                     <div><dt>Student number</dt><dd className="font-mono">{application.personal.studentNumber}</dd></div>
                 </dl>
                 {status === 'approved' && <div className="flex justify-start">

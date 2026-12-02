@@ -2,13 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { maxRegistrationPhotoBytes, validateAcademic, validatePersonal } from '../src/lib/registration.ts';
-import { RTU_PROGRAM_CODE, validateInstitutionalEmail } from '../src/lib/registrationValidation.ts';
+import { RTU_PROGRAM_CODE, validateInstitutionalEmail, validatePreferredName } from '../src/lib/registrationValidation.ts';
 export const config = { maxDuration: 60 };
 export type RegistrationRequest = IncomingMessage & {
     body?: unknown;
 };
 const projectUrl = 'https://crzgazzspwarsbjvtfsl.supabase.co';
 const bucket = 'registration-documents';
+const preferredNameKey = 'icsphere_preferred_name';
 const maxReviewRequestBytes = 128 * 1024;
 const maxPhotoBase64Length = Math.ceil(maxRegistrationPhotoBytes / 3) * 4;
 const maxSubmissionRequestBytes = maxPhotoBase64Length + 16 * 1024;
@@ -63,6 +64,12 @@ function submissionPhoto(value: unknown) {
         throw new RequestError(400, 'The registration photo must be a JPEG image.');
     return bytes;
 }
+
+function imageContentType(bytes: Buffer) {
+    if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+    if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
+}
+
 export default async function handler(request: RegistrationRequest, response: ServerResponse) {
     response.setHeader('Cache-Control', 'no-store, private');
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -79,8 +86,10 @@ export default async function handler(request: RegistrationRequest, response: Se
         const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
         if (process.env.SUPABASE_URL !== projectUrl || !secret)
             throw new RequestError(503, 'Registration is temporarily unavailable. Please try again later.');
-        const database = createClient(projectUrl, secret, { auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(12000) }) } });
-        const { data: identity, error: authError } = await database.auth.getUser(authorization.slice(7));
+        const token = authorization.slice(7);
+        const globalOptions = { fetch: (input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, { ...init, signal: AbortSignal.timeout(12000) }) };
+        const database = createClient(projectUrl, secret, { auth: { persistSession: false, autoRefreshToken: false }, global: globalOptions });
+        const { data: identity, error: authError } = await database.auth.getUser(token);
         if (authError || !identity.user?.email || !identity.user.email_confirmed_at)
             throw new RequestError(401, 'Your session could not be verified. Sign in again.');
         const user = identity.user;
@@ -89,18 +98,65 @@ export default async function handler(request: RegistrationRequest, response: Se
         if (accountError)
             throw new RequestError(503, 'Your account status could not be checked. Please try again.');
         const admin = account?.role === 'ADMIN' && account.status === 'ACTIVE';
+        const activeStudent = account?.role === 'STUDENT' && account.status === 'ACTIVE';
         if (!admin && (validateInstitutionalEmail(email).error || !user.identities?.some(item => item.provider === 'google')))
             throw new RequestError(403, 'Use your official RTU student Google account to register.');
         if (request.method === 'GET') {
             const application = await database.from('registration_applications').select('id,status,version,personal,academic,original,submitted_at,reviewed_at,review_reason').eq('auth_user_id', user.id).maybeSingle();
             if (application.error) throw new RequestError(503, 'Registration could not be loaded. Please try again later.');
             const result = application.data;
-            if (result?.status === 'approved' && account?.status !== 'ACTIVE') result.status = 'deactivated';
-            return send(200, { role: admin ? 'ADMIN' : 'STUDENT', application: result });
+            const applicationForAccount = result?.status === 'approved' && !activeStudent
+                ? { ...result, status: 'deactivated' }
+                : result;
+            const preference = validatePreferredName(user.app_metadata?.[preferredNameKey]);
+            const preferredName = activeStudent && result?.status === 'approved' && !preference.error && preference.value;
+            return send(200, { role: admin ? 'ADMIN' : 'STUDENT', application: applicationForAccount, ...(preferredName ? { preferredName } : {}) });
         }
         if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || ''))
             throw new RequestError(415, 'Send a JSON request.');
         const input = await body(request);
+        if (input.action === 'update-profile' || input.action === 'read-own-original') {
+            if (!activeStudent) throw new RequestError(403, 'An approved student account is required.');
+            if (Object.keys(input).some(key => key !== 'action' && !(input.action === 'update-profile' && key === 'preferredName')))
+                throw new RequestError(400, 'The profile request contains unsupported fields.');
+
+            const publishableKey = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+            if (!publishableKey) throw new RequestError(503, 'Profile actions are temporarily unavailable.');
+            // Check approval as the signed-in student so the existing owner policies apply.
+            const student = createClient(projectUrl, publishableKey, { accessToken: async () => token, global: globalOptions });
+            const approval = await student.rpc('is_approved_student');
+            if (approval.error) throw new RequestError(503, 'Your student access could not be checked. Please try again.');
+            if (approval.data !== true) throw new RequestError(403, 'An approved student account is required.');
+
+            if (input.action === 'update-profile') {
+                const preference = validatePreferredName(input.preferredName);
+                if (preference.error) throw new RequestError(400, preference.error);
+                // This presentation preference is never used for identity or authorization.
+                const saved = await database.auth.admin.updateUserById(user.id, {
+                    app_metadata: { [preferredNameKey]: preference.value || null },
+                });
+                if (saved.error) throw new RequestError(503, 'Your preferred name could not be saved. Please try again.');
+                return send(200, { preferredName: preference.value });
+            }
+
+            const application = await student.from('registration_applications').select('document_path')
+                .eq('auth_user_id', user.id).eq('status', 'approved').maybeSingle();
+            if (application.error) throw new RequestError(503, 'Your registration document could not be loaded.');
+            const path = application.data?.document_path;
+            if (typeof path !== 'string' || !path.startsWith(`${user.id}/`)
+                || !path.split('/').every(segment => /^[\w.-]+$/.test(segment) && segment !== '.' && segment !== '..'))
+                throw new RequestError(404, 'Your submitted registration document could not be found.');
+            const document = await database.storage.from(bucket).download(path);
+            if (document.error || !document.data?.size || document.data.size > maxRegistrationPhotoBytes)
+                throw new RequestError(503, 'Your registration document could not be loaded.');
+            const bytes = Buffer.from(await document.data.arrayBuffer());
+            const contentType = imageContentType(bytes) ?? (bytes.subarray(0, 5).equals(Buffer.from('%PDF-')) ? 'application/pdf' : undefined);
+            if (!contentType) throw new RequestError(415, 'This registration document format is unavailable for viewing.');
+            response.statusCode = 200;
+            response.setHeader('Content-Type', contentType);
+            response.setHeader('Content-Disposition', 'attachment');
+            return response.end(bytes);
+        }
         if (input.action === 'submit-for-review') {
             if (admin || (account && (account.role !== 'STUDENT' || account.status !== 'RESTRICTED')))
                 throw new RequestError(403, 'This account cannot submit a registration.');
@@ -168,8 +224,7 @@ export default async function handler(request: RegistrationRequest, response: Se
                 if (document.error || !document.data?.size || document.data.size > maxRegistrationPhotoBytes)
                     throw new RequestError(503, 'The registration photo could not be loaded.');
                 const bytes = Buffer.from(await document.data.arrayBuffer());
-                const contentType = bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) ? 'image/jpeg'
-                    : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : undefined;
+                const contentType = imageContentType(bytes);
                 if (!contentType) throw new RequestError(415, 'Auto-fill requires a JPEG or PNG registration photo.');
                 response.statusCode = 200;
                 response.setHeader('Content-Type', contentType);

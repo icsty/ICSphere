@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 export default defineConfig(({mode}) => {
   // Server-only configuration stays outside Vite's client environment prefix.
   const environment=loadEnv(mode,process.cwd(),'')
-  for(const name of ['SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY']) if(environment[name])process.env[name]=environment[name]
+  for(const name of ['SUPABASE_URL','SUPABASE_SERVICE_ROLE_KEY','VITE_SUPABASE_PUBLISHABLE_KEY']) if(environment[name])process.env[name]=environment[name]
   return { plugins:[react(),tailwindcss(),{
     name:'registration-api',
     configureServer(server){

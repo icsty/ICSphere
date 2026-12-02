@@ -29,6 +29,7 @@ const { default: LandingPage } = load('src/pages/LandingPage.tsx')
 const { StudentScreen } = load('src/pages/StudentScreens.tsx')
 const { ApplicantLayout } = load('src/components/ApplicantLayout.tsx')
 const { Onboarding, Verification } = load('src/pages/ApplicantScreens.tsx')
+const { default: ApprovedProfile } = load('src/pages/ApprovedProfile.tsx')
 const auth = { session: null, loading: false, action: null, configured: true, message: '', signIn() {}, signOut() {} }
 
 test('all academic routes remain restricted to signed-in but unverified users', () => {
@@ -194,11 +195,74 @@ test('closing sign-in calls OAuth directly', () => {
 });
 
 test('all primary screens render meaningful headings and no demo academic records', () => {
-  for (const path of ['/onboarding', '/verification', '/dashboard', '/schedule', '/announcements', '/enrollment', '/resources', '/profile']) {
+  for (const path of ['/onboarding', '/verification', '/dashboard', '/schedule', '/announcements', '/enrollment', '/resources']) {
     const html = renderToStaticMarkup(createElement(StudentScreen, { path, auth, preview: true }))
     assert.match(html, /<h1/)
     assert.doesNotMatch(html, /Application approved|Pending administrator review|CS101/)
   }
+})
+
+const approvedApplication = {
+  id: 'synthetic-registration', version: 2, status: 'approved',
+  personal: { firstName: 'Ana', middleName: 'Santos', lastName: 'Dela Cruz', suffix: 'Jr.', studentNumber: '2020-000001' },
+  academic: { schoolYearSemester: '2026-1S', section: 'ICS-01-101A', courseNumber: 'ICS-01', totalUnits: '3.00', subjects: [{ code: 'TEST101' }] },
+  original: { programCode: 'BSINFOTECH' }, submitted_at: '2026-10-12T12:00:00Z', reviewed_at: '2026-10-13T14:15:00Z',
+  document_path: 'private/student-original.jpeg',
+}
+
+test('approved profiles show saved account and COR metadata with the same dates as verification', () => {
+  const email = '2020-000001@rtu.edu.ph'
+  const html = renderToStaticMarkup(createElement(ApprovedProfile, {
+    application: approvedApplication, email, token: 'synthetic-only-token', preferredName: 'Ani', refresh() {},
+  }))
+  const registration = { data: { application: approvedApplication }, loading: false, error: '', refresh() {} }
+  const status = renderToStaticMarkup(createElement(Verification, { auth, preview: false, registration }))
+  for (const text of ['Ana Santos Dela Cruz Jr.', 'Active student account', 'Bachelor of Science in Information Technology', '2026-1S', 'ICS-01-101A', '3.00', email, 'Verified', 'Ani', 'Edit profile', 'View submitted document']) {
+    assert.ok(html.includes(text), text)
+  }
+  for (const [label, value] of [['Submitted', approvedApplication.submitted_at], ['Approved on', approvedApplication.reviewed_at]]) {
+    const field = `<dt>${label}</dt><dd>${new Date(value).toLocaleString()}</dd>`
+    assert.ok(html.includes(field), label)
+    assert.ok(status.includes(field), label)
+  }
+  assert.match(html, /profile-avatar[^>]+>AD</)
+  assert.match(html, /href="\/schedule"/)
+  assert.match(html, /href="\/verification"/)
+  assert.doesNotMatch(html, /TEST101|private\/student-original|synthetic-only-token|Year level|Enrollment status/)
+  assert.equal((html.match(/<input\b/g) || []).length, 1)
+  assert.match(html, /<input[^>]*id="preferred-name"/)
+})
+
+test('legacy profiles recognize saved program evidence and label missing COR values', () => {
+  const application = {
+    ...approvedApplication,
+    personal: { firstName: 'Ana', lastName: 'Dela Cruz', middleName: '   ' },
+    academic: { schoolYearSemester: '2025-2S' },
+    original: { programField: 'BSINFOTECH: Bachelor of Science in Information Technology' },
+    reviewed_at: null,
+  }
+  function render(record) {
+    return renderToStaticMarkup(createElement(ApprovedProfile, { application: record }))
+  }
+  const html = render(application)
+  assert.match(html, /<dt>Program<\/dt><dd>Bachelor of Science in Information Technology<\/dd>/)
+  assert.match(html, /<dt>School year \/ semester<\/dt><dd>2025-2S<\/dd>/)
+  for (const label of ['Total units', 'Course number', 'Approved on', 'RTU Google email']) {
+    assert.ok(html.includes(`<dt>${label}</dt><dd>Not recorded</dd>`), label)
+  }
+  assert.doesNotMatch(html, /Middle name|Suffix|Invalid Date/)
+  const unknown = render({ ...application, original: { programField: 'BSINFOTECH-OTHER' } })
+  assert.match(unknown, /<dt>Program<\/dt><dd>Not recorded<\/dd>/)
+})
+
+test('profile previews stay empty even when account values are supplied', () => {
+  const html = renderToStaticMarkup(createElement(ApprovedProfile, {
+    preview: true, application: approvedApplication, email: 'signed-in@rtu.edu.ph', token: 'signed-in-token', preferredName: 'Private name',
+  }))
+  assert.match(html, /<h1>My profile<\/h1>/)
+  assert.match(html, /href="\/preview\/schedule"/)
+  assert.match(html, /href="\/preview\/verification"/)
+  assert.doesNotMatch(html, /Dela Cruz|signed-in@|Private name|ICS-01|registration-status--approved|Edit profile|View submitted document/)
 })
 
 test('verification does not claim an application was submitted', () => {

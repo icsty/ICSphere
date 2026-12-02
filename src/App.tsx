@@ -4,6 +4,7 @@ import { lazy, Suspense } from 'react'
 import { useAuth } from './hooks/useAuth'
 import { navigate, readRoute, resolveScreen } from './lib/navigation'
 import LandingPage from './pages/LandingPage'
+import ApprovedProfile from './pages/ApprovedProfile'
 import { StudentScreen } from './pages/StudentScreens'
 import { ApplicantLayout } from './components/ApplicantLayout'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
@@ -11,13 +12,20 @@ import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
-const ApprovedProfile = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedProfile })))
 
 function App() {
   const auth = useAuth()
-  const registration = useRegistrationAccount(auth)
   const [route, setRoute] = useState(() => readRoute(window.location.pathname))
+  const profilePreview = import.meta.env.DEV && route === '/preview/profile'
+  const registration = useRegistrationAccount(auth, !profilePreview)
   const previousSession = useRef(false)
+  const account = registration.data
+  const application = account?.application
+  const approved = !registration.error && account?.role === 'STUDENT' && application?.status === 'approved'
+  const administrator = !registration.error && account?.role === 'ADMIN'
+  const screen = resolveScreen(route, import.meta.env.DEV, Boolean(auth.session), approved, administrator)
+  const checkingAccount = Boolean(auth.session && registration.loading && !account && !screen.preview)
+  const profileLoadError = screen.path === '/profile' && !screen.preview && Boolean(auth.session && registration.error)
 
   useEffect(() => { window.dispatchEvent(new Event('icsphere:ready')) }, [])
 
@@ -45,11 +53,11 @@ function App() {
     if (auth.loading || (auth.session && registration.loading)) return
     const signedIn = Boolean(auth.session)
     if (signedIn && !previousSession.current && readRoute(window.location.pathname) === '/') {
-      navigate(registration.data?.role === 'ADMIN' ? '/admin/registrations' : registration.data?.application?.status === 'approved' ? '/dashboard' : registration.data?.application ? '/verification' : '/onboarding', true)
+      navigate(administrator ? '/admin/registrations' : approved ? '/dashboard' : application ? '/verification' : '/onboarding', true)
     }
     if (!signedIn && previousSession.current) navigate('/', true)
     previousSession.current = signedIn
-  }, [auth.session, auth.loading, registration.loading, registration.data])
+  }, [auth.session, auth.loading, registration.loading, administrator, approved, application])
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -64,13 +72,20 @@ function App() {
       window.scrollTo(0, 0)
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [route, auth.loading, auth.session])
+  }, [route, auth.loading, auth.session, checkingAccount, profileLoadError, screen.access])
 
   if (route === '/') return <LandingPage auth={auth} />
 
-  const screen = resolveScreen(route, import.meta.env.DEV, Boolean(auth.session), !registration.error && registration.data?.application?.status === 'approved', !registration.error && registration.data?.role === 'ADMIN')
   if (auth.loading) return <main className="route-message"><h1>Checking your session…</h1><p role="status">Please wait while your account session is restored.</p></main>
-  if (auth.session && registration.loading && !registration.data && !screen.preview) return <main className="route-message"><h1>Checking your account…</h1><p role="status">Retrieving your registration and access status.</p></main>
+  if (profileLoadError) return <main className="route-message">
+    <a className="wordmark" href="/">ICSphere<span className="brand-period">.</span></a>
+    <h1>Your profile could not be loaded.</h1>
+    <p role="alert">{registration.error}</p>
+    <button className="secondary-button" disabled={registration.loading} onClick={registration.refresh}>
+      {registration.loading ? 'Retrying…' : 'Retry account check'}
+    </button>
+  </main>
+  if (checkingAccount) return <main className="route-message"><h1>Checking your account…</h1><p role="status">Retrieving your registration and access status.</p></main>
 
   if (screen.access !== 'screen') {
     const missing = screen.access === 'missing'
@@ -94,9 +109,17 @@ function App() {
     </ApplicantLayout>
   }
 
+  if (screen.path === '/profile') return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
+    {screen.preview ? <ApprovedProfile key="preview" preview /> : approved && application && auth.session && <ApprovedProfile
+      key={auth.session.user.id} application={application} email={auth.session.user.email} token={auth.session.access_token}
+      preferredName={account?.preferredName} refresh={registration.refresh} />}
+  </StudentLayout>
+
   return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
     <Suspense fallback={<p role="status">Loading your academic information…</p>}>
-    {!screen.preview && registration.data?.application && ['/dashboard','/schedule'].includes(screen.path) ? <ApprovedSchedule application={registration.data.application} dashboard={screen.path==='/dashboard'}/> : !screen.preview && registration.data?.application && screen.path==='/profile' ? <ApprovedProfile application={registration.data.application} email={auth.session?.user.email}/> : <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />}
+      {!screen.preview && application && ['/dashboard', '/schedule'].includes(screen.path)
+        ? <ApprovedSchedule application={application} dashboard={screen.path === '/dashboard'} />
+        : <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />}
     </Suspense>
   </StudentLayout>
 }

@@ -40,7 +40,12 @@ export type Application = {
 export type RegistrationAccount = {
     role: 'STUDENT' | 'ADMIN';
     application: Application | null;
+    preferredName?: string;
 };
+export function formatRegistrationTimestamp(value?: string | null) {
+    const timestamp = value ? Date.parse(value) : NaN;
+    return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : 'Not recorded';
+}
 export function validatePersonal(input: unknown, email: string) {
     const source = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const errors: Partial<Record<keyof PersonalDetails, string>> = {};
@@ -109,9 +114,13 @@ export function validateAcademic(input: unknown): AcademicDetails {
         throw new Error(`Subject units add up to ${sum.toFixed(2)}. The entered total is ${Number(totalUnits).toFixed(2)}. Compare both with the original form.`);
     return { schoolYearSemester, totalUnits, courseNumber: text(source.courseNumber, 40, 'the course number'), section: text(source.section, 40, 'the block or section'), subjects };
 }
-export async function registrationRequest<T>(token: string, action?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+function registrationResponse(token: string, action?: Record<string, unknown>, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(65000);
-    const response = await fetch('/api/registration', { method: action ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, ...(action ? { 'Content-Type': 'application/json' } : {}) }, body: action ? JSON.stringify(action) : undefined, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store' });
+    return fetch('/api/registration', { method: action ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, ...(action ? { 'Content-Type': 'application/json' } : {}) }, body: action ? JSON.stringify(action) : undefined, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store' });
+}
+
+export async function registrationRequest<T>(token: string, action?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const response = await registrationResponse(token, action, signal);
     let result: T & {
         error?: string;
     };
@@ -128,4 +137,17 @@ export async function registrationRequest<T>(token: string, action?: Record<stri
     if (!response.ok)
         throw new Error(result.error || 'The request could not be completed. Please try again.');
     return result;
+}
+
+export async function readOwnRegistrationDocument(token: string, signal: AbortSignal) {
+    const response = await registrationResponse(token, { action: 'read-own-original' }, signal);
+    const message = 'Your registration document could not be loaded.';
+    if (!response.ok) {
+        const result = await response.json().catch(() => null) as { error?: string } | null;
+        throw new Error(result?.error || message);
+    }
+    const document = await response.blob();
+    if (!['image/jpeg', 'image/png', 'application/pdf'].includes(document.type) || !document.size)
+        throw new Error(message);
+    return document;
 }
