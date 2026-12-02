@@ -1,21 +1,30 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { AuthState } from '../hooks/useAuth'
 import { Onboarding, Verification } from './ApplicantScreens'
 import ApprovedDashboard from './ApprovedDashboard'
 
-function PageHeading({ title, description }: { title: string; description: string }) {
-  return <header className="page-heading"><p className="section-kicker">Student workspace</p><h1>{title}</h1><p>{description}</p></header>
+function PageHeading({ title, description }:
+  { title: string; description: string })
+  {
+  return <header className="page-heading">
+    <p className="section-kicker">Student workspace</p>
+    <h1>{title}</h1><p>{description}</p></header>
 }
 
-function EmptyState({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="empty-state"><h3>{title}</h3><p>{children}</p></div>
+function EmptyState({ title, children }:
+  { title: string; children: ReactNode })
+  {
+  return <div className="empty-state">
+    <h3>{title}</h3><p>{children}</p></div>
 }
 
 function Schedule() {
   const [view, setView] = useState('Week')
   return <><PageHeading title="My schedule" description="Review your classes and keep extracted details distinguishable from your corrections." />
-    <div className="screen-toolbar"><div className="segmented-control" role="group" aria-label="Schedule view">{['Week', 'List'].map(item => <button key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}</div><span className="muted">No academic term connected</span></div>
+    <div className="screen-toolbar"><div className="segmented-control" role="group" aria-label="Schedule view">{['Week', 'List'].map(item =>
+      <button key={item} aria-pressed={view === item} onClick={() => setView(item)}>{item}</button>)}
+      </div><span className="muted">No academic term connected</span></div>
     <section className="schedule-board" aria-label={`${view} schedule`}>
       {view === 'Week' && <div className="schedule-weekdays" aria-hidden="true">{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => <span key={day}>{day}</span>)}</div>}
       <EmptyState title="No classes to display">Your extracted schedule will appear here. Original document values will be retained when corrections become available.</EmptyState>
@@ -23,21 +32,246 @@ function Schedule() {
   </>
 }
 
-function Announcements() {
-  const [filter, setFilter] = useState('All priorities')
-  const [search, setSearch] = useState('')
-  return <><PageHeading title="Announcements" description="Department updates, ordered so important academic information stays in view." />
-    <div className="screen-toolbar"><label className="search-field">Search announcements<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search by title or topic" /></label><label className="filter-field">Priority<select value={filter} onChange={event => setFilter(event.target.value)}><option>All priorities</option><option>High priority</option><option>Regular</option></select></label></div>
-    <EmptyState title={search || filter !== 'All priorities' ? 'No connected announcements match these filters' : 'No announcements to display'}>The announcement service is not connected yet. Only administrator-published updates will be shown here.</EmptyState>
-    {(search || filter !== 'All priorities') && <button className="text-button" onClick={() => { setSearch(''); setFilter('All priorities') }}>Clear filters</button>}
-  </>
+
+type Announcement = {
+  id: string
+  title: string
+  message: string
+  priority: 'regular' | 'important' | 'urgent'
+  status: 'draft' | 'published'
+  created_at: string
+  published_at?: string | null
 }
 
-function Enrollment() {
-  return <><PageHeading title="Enrollment information" description="Find procedures, requirements, and guidance for your academic term." />
-    <div className="screen-columns"><section><h2>Academic term guides</h2><EmptyState title="No enrollment guides available">Published term guides will appear here when administrator-managed enrollment content is connected.</EmptyState></section><aside className="context-panel"><h2>Prepare for enrollment</h2><p>Check published guidance for the applicable term and confirm requirements through official university channels.</p><p>ICSphere provides information only. Enrollment transactions are handled through the university’s official processes.</p></aside></div>
-  </>
+function useAnnouncements(accessToken: string | undefined) {
+  const [announcements, setAnnouncements] = useState<Announcement[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadAnnouncements() {
+      setLoading(true)
+      setError('')
+
+      try {
+        if (!accessToken) {
+          throw new Error('Please sign in to view announcements.')
+        }
+
+        const response = await fetch('/api/announcements', {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: controller.signal,
+        })
+
+        const data = await response.json()
+
+        if (!response.ok) {
+          throw new Error(data.error || 'Unable to load announcements.')
+        }
+
+        if (!controller.signal.aborted) {
+          setAnnouncements(
+            Array.isArray(data) ? data : data.announcements ?? [],
+          )
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Something went wrong while loading announcements.',
+          )
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false)
+      }
+    }
+
+    void loadAnnouncements()
+
+    return () => controller.abort()
+  }, [accessToken])
+
+  return { announcements, loading, error }
 }
+
+function AnnouncementCards({ announcements, heading: Heading }: { announcements: Announcement[]; heading: 'h2' | 'h3' }) {
+  return <div className="announcement-list">
+    {announcements.map(announcement => <article className="announcement-card" key={announcement.id}>
+      <div className="section-title-row">
+        <Heading>{announcement.title}</Heading>
+        <span className={`priority-${announcement.priority}`}>{announcement.priority}</span>
+      </div>
+      <p>{announcement.message}</p>
+      <p className="muted">Published {new Date(announcement.published_at || announcement.created_at).toLocaleDateString('en-PH', {
+        year: 'numeric', month: 'long', day: 'numeric',
+      })}</p>
+    </article>)}
+  </div>
+}
+
+export function DashboardAnnouncements({ auth }: { auth: AuthState }) {
+  const { announcements, loading, error } = useAnnouncements(auth.session?.access_token)
+  return <section aria-labelledby="dashboard-announcements-heading">
+    <div className="section-title-row">
+      <h2 id="dashboard-announcements-heading">Academic updates</h2>
+      <a className="text-link" href="/announcements">View all announcements</a>
+    </div>
+    {loading ? <p role="status">Loading announcements…</p>
+      : error ? <p role="alert">{error}</p>
+      : announcements.length ? <AnnouncementCards announcements={announcements.slice(0, 3)} heading="h3" />
+      : <p>No published announcements yet.</p>}
+  </section>
+}
+
+function Announcements({ auth }: { auth: AuthState }) {
+  const { announcements, loading, error } = useAnnouncements(auth.session?.access_token)
+  const [filter, setFilter] = useState('All priorities')
+  const [search, setSearch] = useState('')
+
+  const filteredAnnouncements = announcements.filter(announcement => {
+    const matchesSearch =
+      `${announcement.title} ${announcement.message}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+
+    const matchesPriority =
+      filter === 'All priorities' ||
+      (filter === 'High priority' &&
+        ['important', 'urgent'].includes(announcement.priority)) ||
+      (filter === 'Regular' &&
+        announcement.priority === 'regular')
+
+    return matchesSearch && matchesPriority
+  })
+
+  return (
+    <>
+      <PageHeading
+        title="Announcements"
+        description="Department updates, ordered so important academic information stays in view."
+      />
+
+      <div className="screen-toolbar">
+        <label className="search-field">
+          Search announcements
+          <input
+            type="search"
+            value={search}
+            onChange={event => setSearch(event.target.value)}
+            placeholder="Search by title or topic"
+          />
+        </label>
+
+        <label className="filter-field">
+          Priority
+          <select
+            value={filter}
+            onChange={event => setFilter(event.target.value)}
+          >
+            <option>All priorities</option>
+            <option>High priority</option>
+            <option>Regular</option>
+          </select>
+        </label>
+      </div>
+
+      {loading ? (
+        <EmptyState title="Loading announcements">
+          Please wait while ICSphere retrieves published updates.
+        </EmptyState>
+      ) : error ? (
+        <EmptyState title="Unable to load announcements">
+          {error}
+        </EmptyState>
+      ) : filteredAnnouncements.length === 0 ? (
+        <EmptyState
+          title={
+            search || filter !== 'All priorities'
+              ? 'No announcements match these filters'
+              : 'No announcements to display'
+          }
+        >
+          Only administrator-published announcements are shown here.
+        </EmptyState>
+      ) : <AnnouncementCards announcements={filteredAnnouncements} heading="h2" />}
+
+      {(search || filter !== 'All priorities') && (
+        <button
+          className="text-button"
+          onClick={() => {
+            setSearch('')
+            setFilter('All priorities')
+          }}
+        >
+          Clear filters
+        </button>
+      )}
+    </>
+  )
+}
+
+
+function Enrollment() {
+  return (
+    <>
+      <PageHeading
+        title="Enrollment Guide"
+        description="Access the official university enrollment procedure and guidance for the academic term."
+      />
+
+      <div className="screen-columns">
+        <section>
+          <h2>Enrollment procedure</h2>
+
+          <div className="enrollment-video">
+            <div className="video-placeholder">
+              <div className="video-play-icon">
+                <span>▶</span>
+              </div>
+              <p>Official enrollment video</p>
+              <span>Video coming soon</span>
+            </div>
+
+            <div className="video-controls">
+              <button type="button" disabled aria-label="Play video">▶</button>
+              <div className="video-progress">
+                <div />
+              </div>
+              <span>00:00 / 00:00</span>
+              <span>🔊</span>
+              <span>⛶</span>
+            </div>
+          </div>
+
+          <h3>Enrollment video guide</h3>
+          <p>
+            The official university enrollment procedure video will be
+            available here once published.
+          </p>
+        </section>
+
+        <aside className="context-panel">
+          <h2>Enrollment information</h2>
+          <p>
+            Follow the official university announcements for enrollment
+            schedules, requirements, and procedures.
+          </p>
+          <p>
+            ICSphere provides enrollment guidance. Actual enrollment
+            transactions are handled through the university's official
+            processes.
+          </p>
+        </aside>
+      </div>
+    </>
+  )
+}
+
 
 function Resources() {
   const [tab, setTab] = useState('My subjects')
@@ -55,7 +289,7 @@ export function StudentScreen({ path, auth, preview }: { path: string; auth: Aut
     case '/verification': return <Verification preview={preview} />
     case '/dashboard': return preview ? <ApprovedDashboard preview /> : null
     case '/schedule': return <Schedule />
-    case '/announcements': return <Announcements />
+    case '/announcements': return <Announcements auth={auth} />
     case '/enrollment': return <Enrollment />
     case '/resources': return <Resources />
     default: return null

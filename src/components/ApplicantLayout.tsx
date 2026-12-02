@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { LogOut } from 'lucide-react'
 import type { AuthState } from '../hooks/useAuth'
+import { adminPages } from '../lib/navigation'
 import { ThemeSelect } from './ThemeSelect'
 
 export function ApplicantLayout({ auth, path, preview, children }: { auth: AuthState; path: string; preview: boolean; children: ReactNode }) {
@@ -15,8 +16,8 @@ export function ApplicantLayout({ auth, path, preview, children }: { auth: AuthS
     </div></header>
     <main id="applicant-main" className="applicant-main" tabIndex={-1}>
       {preview && <p className="applicant-preview-note">Local design preview. No registration has been submitted.</p>}
-      {administering && <nav className="applicant-navigation" aria-label="Registration navigation">
-        <a href="/admin/registrations" aria-current="page">Application review</a>
+      {administering && <nav className="applicant-navigation" aria-label="Administration">
+        {adminPages.map(page => <a key={page.path} href={page.path} aria-current={path === page.path ? 'page' : undefined}>{page.label}</a>)}
       </nav>}
       {children}
       <p className="auth-message" role="status">{auth.message}</p>

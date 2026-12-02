@@ -1,18 +1,21 @@
 ﻿import { useEffect, useRef, useState } from 'react'
 import { StudentLayout } from './components/StudentLayout'
+import { HelpChat } from './components/HelpChat'
 import { lazy, Suspense } from 'react'
 import { useAuth } from './hooks/useAuth'
 import { navigate, readRoute, resolveScreen } from './lib/navigation'
 import LandingPage from './pages/LandingPage'
 import ApprovedDashboard from './pages/ApprovedDashboard'
 import ApprovedProfile from './pages/ApprovedProfile'
-import { StudentScreen } from './pages/StudentScreens'
+import { DashboardAnnouncements, StudentScreen } from './pages/StudentScreens'
 import { ApplicantLayout } from './components/ApplicantLayout'
 import { ThemeSelect } from './components/ThemeSelect'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
 import type { RegistrationReceipt } from './pages/RegistrationSubmission'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
+const AdminAnnouncements = lazy(() => import('./pages/AdminAnnouncements'))
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
 
@@ -62,12 +65,12 @@ function App() {
   useEffect(() => {
     if (auth.loading || (auth.session && registration.loading)) return
     const signedIn = Boolean(auth.session)
-    if (signedIn && !previousSession.current && readRoute(window.location.pathname) === '/') {
-      navigate(administrator ? '/admin/registrations' : approved ? '/dashboard' : application ? '/verification' : '/onboarding', true)
+    if (signedIn && (route === '/login' || (!previousSession.current && route === '/'))) {
+      navigate(administrator ? '/admin' : approved ? '/dashboard' : application ? '/verification' : '/onboarding', true)
     }
     if (!signedIn && previousSession.current) navigate('/', true)
     previousSession.current = signedIn
-  }, [auth.session, auth.loading, registration.loading, administrator, approved, application])
+  }, [route, auth.session, auth.loading, registration.loading, administrator, approved, application])
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
@@ -113,7 +116,28 @@ function App() {
     </main>
   }
 
-  if (screen.path === '/admin/registrations') return <ApplicantLayout auth={auth} path={screen.path} preview={false}><Suspense fallback={<p role="status">Loading application review…</p>}><RegistrationReview auth={auth}/></Suspense></ApplicantLayout>
+  if (screen.path === '/login') return <main className="route-message login-page">
+    <a className="wordmark" href="/">ICSphere<span className="brand-period">.</span></a>
+    <ThemeSelect />
+    {auth.session ? <p role="status">Opening your portal…</p> : <div className="login-card">
+      <h1>Sign in to ICSphere</h1>
+      <p>Use your Google account to continue to the student portal.</p>
+      <button className="primary-button" type="button" disabled={!auth.configured || Boolean(auth.action)} onClick={() => void auth.signIn()}>
+        {auth.action === 'signin' ? 'Opening Google…' : 'Continue with Google'}
+      </button>
+      {!auth.configured && <p role="alert">Google sign-in is unavailable in this environment.</p>}
+      <p className="auth-message" role="status">{auth.message}</p>
+      <a className="text-link" href="/">Back to home</a>
+    </div>}
+  </main>
+
+  if (administrator && screen.path.startsWith('/admin')) return <ApplicantLayout auth={auth} path={screen.path} preview={false}>
+    <Suspense fallback={<p role="status">Loading administration…</p>}>
+      {screen.path === '/admin' && <AdminDashboard />}
+      {screen.path === '/admin/announcements' && <AdminAnnouncements />}
+      {screen.path === '/admin/registrations' && <RegistrationReview auth={auth} />}
+    </Suspense>
+  </ApplicantLayout>
 
   if (applicantScreen) {
     return <ApplicantLayout auth={auth} path={screen.path} preview={screen.preview}>
@@ -128,24 +152,21 @@ function App() {
     </ApplicantLayout>
   }
 
-  if (screen.path === '/profile') return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
-    {screen.preview ? <ApprovedProfile key="preview" preview /> : approved && application && auth.session && <ApprovedProfile
-      key={auth.session.user.id} application={application} email={auth.session.user.email} token={auth.session.access_token}
-      preferredName={account?.preferredName} refresh={registration.refresh} />}
-  </StudentLayout>
-
-  if (!screen.preview && approved && application && screen.path === '/dashboard') {
-    return <StudentLayout auth={auth} path={screen.path} preview={false}>
-      <ApprovedDashboard application={application} preferredName={account?.preferredName} />
-    </StudentLayout>
+  let studentContent = <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />
+  if (screen.preview && screen.path === '/profile') studentContent = <ApprovedProfile key="preview" preview />
+  if (!screen.preview && approved && application && auth.session) {
+    if (screen.path === '/profile') studentContent = <ApprovedProfile key={auth.session.user.id} application={application}
+      email={auth.session.user.email} token={auth.session.access_token} preferredName={account?.preferredName} refresh={registration.refresh} />
+    if (screen.path === '/dashboard') studentContent = <ApprovedDashboard application={application} preferredName={account?.preferredName}
+      announcements={<DashboardAnnouncements auth={auth} />} />
+    if (screen.path === '/schedule') studentContent = <ApprovedSchedule application={application} />
   }
 
   return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
     <Suspense fallback={<p role="status">Loading your academic information…</p>}>
-      {!screen.preview && application && screen.path === '/schedule'
-        ? <ApprovedSchedule application={application} />
-        : <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />}
+      {studentContent}
     </Suspense>
+    <HelpChat key={screen.path} />
   </StudentLayout>
 }
 

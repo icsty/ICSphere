@@ -1,11 +1,12 @@
 import { ArrowRight, BookOpenText, CalendarDays, Library, UserRound, type LucideIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { studentPages } from '../lib/navigation'
 import type { Application } from '../lib/registration'
 import { recordedText, registeredFullName, registeredProgram } from '../lib/registrationDisplay'
 
 type DashboardProps =
   | { preview: true; application?: never; preferredName?: never }
-  | { preview?: false; application: Application; preferredName?: string }
+  | { preview?: false; application: Application; preferredName?: string; announcements?: ReactNode }
 
 const quickAccessCards = [
   { path: '/schedule', title: 'My Schedule', description: 'View your class timetable', Icon: CalendarDays },
@@ -67,6 +68,8 @@ export default function ApprovedDashboard(props: DashboardProps) {
         </div>
       </dl>
     </section>
+
+    {!props.preview && props.announcements}
 
     <nav className="dashboard-quick-access" aria-labelledby="dashboard-quick-access-heading">
       <h2 id="dashboard-quick-access-heading">Quick access</h2>

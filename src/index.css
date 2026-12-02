@@ -102,6 +102,51 @@ input[readonly] { background: var(--surface-muted); color: var(--muted-foregroun
 .empty-state { background: var(--surface-muted); padding: var(--space-10) var(--space-7); margin-block: var(--space-6); }
 .empty-state h3 { margin-bottom: var(--space-3); }
 .empty-state p { margin: 0; max-width: 560px; color: var(--muted-foreground); }
+
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.section-title-row h2, .section-title-row h3 {
+  margin: 0;
+}
+
+.quick-links {
+  margin-top: var(--space-12);
+}
+
+.quick-links h2 {
+  margin-bottom: var(--space-4);
+}
+
+.quick-links > a {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-5) 0;
+  border-bottom: 1px solid var(--border);
+  transition: padding-left 160ms ease;
+}
+
+.quick-links > a:hover {
+  padding-left: var(--space-2);
+}
+
+.quick-links strong {
+  color: var(--link);
+  font-weight: 600;
+}
+
+.quick-links span {
+  color: var(--muted-foreground);
+  font-size: var(--text-caption);
+}
 .screen-toolbar { display: flex; align-items: end; justify-content: space-between; gap: var(--space-6); flex-wrap: wrap; margin-bottom: var(--space-7); }
 .segmented-control { display: inline-flex; padding: var(--space-1); gap: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); }
 .segmented-control button { background: none; padding: var(--space-3) var(--space-4); border: 0; border-radius: var(--radius-control); color: var(--muted-foreground); min-height: 40px; }
@@ -180,7 +225,6 @@ input[readonly] { background: var(--surface-muted); color: var(--muted-foregroun
   .empty-state { padding: var(--space-7) var(--space-5); }
   .status-summary { padding: var(--space-6) var(--space-5); }
   .document-placeholder { padding: var(--space-5); }
-
 }
 
 /* Typography roles and shared component standards. Existing component APIs are retained. */
@@ -530,7 +574,7 @@ dialog::backdrop { background: var(--overlay); }
 .applicant-header .theme-select { margin-left: auto; }
 .applicant-header .workspace-account-action { flex-shrink: 0; }
 .applicant-main { width: min(720px, calc(100% - 40px)); margin-inline: auto; padding-block: var(--space-12) var(--space-16); flex: 1; }
-.applicant-navigation { gap: var(--space-6); margin-bottom: var(--space-8); border-bottom: 1px solid var(--border); }
+.applicant-navigation { display: flex; flex-wrap: wrap; gap: 0 var(--space-6); margin-bottom: var(--space-8); border-bottom: 1px solid var(--border); }
 .applicant-navigation a { padding-block: var(--space-3); font-size: var(--text-label); color: var(--secondary-foreground); }
 .applicant-navigation a[aria-current="page"] { color: var(--link); font-weight: 600; box-shadow: inset 0 -2px var(--border); }
 .applicant-heading { margin-bottom: var(--space-8); }

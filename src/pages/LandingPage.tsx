@@ -39,7 +39,10 @@ function LandingPage({ auth }: { auth: AuthState }) {
       <div className="landing-header-actions">
         <ThemeSelect />
         <div className="landing-account-actions">
-          {auth.session ? <a className="entrance-primary header-sign-in" href="/onboarding">Account</a> : <button className="entrance-primary header-sign-in" aria-label="Sign in with Google" disabled={disabled} onClick={() => void auth.signIn()}>{opening ? 'Opening...' : 'Sign in'}</button>}
+          {auth.session ? <a className="entrance-primary header-sign-in" href="/login">Go to portal</a> : <>
+            <button className="entrance-primary header-sign-in" aria-label="Sign in with Google" disabled={disabled} onClick={() => void auth.signIn()}>{opening ? 'Opening...' : 'Sign in'}</button>
+            <a className="secondary-button header-sign-in" href="/login">Log in</a>
+          </>}
           <LandingMobileNavigation onNavigate={scrollToSection} sections={landingSections} />
         </div>
       </div>

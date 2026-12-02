@@ -19,7 +19,7 @@ export function ApprovedSchedule({ application }: { application: Application }) 
     return <div className="approved-schedule">
         <header className="page-heading approved-schedule-heading">
             <h1>My schedule</h1>
-            <p>{academic.schoolYearSemester}{academic.section ? ` · ${academic.section}` : ''} · {academic.totalUnits} units</p>
+            <p>{academic.schoolYearSemester}{academic.section ? ` · ${academic.section}` : ''} · {academic.subjects.length} {academic.subjects.length === 1 ? 'subject' : 'subjects'} · {academic.totalUnits} units</p>
         </header>
         {academic.subjects.length > 0 ? <>
             <p className="approved-schedule-note">Schedule and classroom details are shown as submitted in your approved registration.</p>
