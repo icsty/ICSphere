@@ -1,6 +1,6 @@
 import { recognize, type RecognitionStage } from './engine.ts'
 import { ImageQualityError, prepareImage } from './image.ts'
-import { corroborateStudentName, metadataFieldsNeedingRetry, parseForm, readStudentNumber, requireScheduleAgreement, retainReading, scoreForm,
+import { corroborateStudentName, metadataFieldsNeedingRetry, parseForm, readStudentNumber, reconcileClassroomReadings, requireScheduleAgreement, retainReading, scoreForm,
   type Field, type ScanResult, type Subject, type TableColumnRetry, type TableRead } from './registrationForm.ts'
 import { rules } from './registrationFormRules.ts'
 
@@ -102,6 +102,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   const currentYear = new Date().getFullYear()
   let confirmedNumber: Field | undefined
   let startedRecognition = false
+  let pass = 0
   options.signal?.throwIfAborted()
   options.onStage?.('preparing-photo')
 
@@ -118,10 +119,11 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
       options.signal?.throwIfAborted()
       const onStage = startedRecognition ? undefined : options.onStage
       startedRecognition = true
+      const passId = ++pass
       const lines = await recognize(image, { signal: options.signal, onStage })
       options.signal?.throwIfAborted()
       return {
-        pageWidth, pageHeight,
+        pageWidth, pageHeight, pass: passId,
         lines: lines.map(line => ({ ...line, poly: line.poly.map(point => [x + point[0] * scaleX, y + point[1] * scaleY]) })),
       }
     } finally {
@@ -131,7 +133,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   }
 
   function parseReading(reading: Awaited<ReturnType<typeof recognizeArea>>) {
-    const parsed = parseForm(reading.lines, reading.pageWidth, currentYear, verifyNumber)
+    const parsed = parseForm(reading.lines, reading.pageWidth, currentYear, verifyNumber, reading.pass)
     if (confirmedNumber) parsed.metadata.studentNumber = retainReading(parsed.metadata.studentNumber, confirmedNumber)
     return { ...reading, ...parsed }
   }
@@ -175,6 +177,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   }
 
   const result = scoreForm(first, studentNumber, currentYear)
+  const initialTable = first.table
   let trailingScheduleRetry: TableColumnRetry | undefined
   const needsExpanded = !first.table.reachedFooter || needsWiderScan(result) || (studentNumber && !confirmedNumber)
   const expanded = !options.fullForm && needsExpanded ? await tryScanArea(1) : undefined
@@ -184,7 +187,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     const originalTable = scoreForm(first, studentNumber, currentYear)
     const widerTable = scoreForm({ ...first, table: expanded.table }, studentNumber, currentYear)
     if (improvesTable(originalTable, widerTable)) {
-      expanded.table.scheduleRetry?.apply(firstReading.lines)
+      expanded.table.scheduleRetry?.apply(firstReading.lines, false, firstReading.pass)
       const widerCodes = expanded.table.subjects.map(subject => subject.code.value)
       for (const subject of expanded.table.subjects) {
         const previous = first.table.subjects.filter(row => row.code.value === subject.code.value)
@@ -197,7 +200,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
       first.table = expanded.table
     } else {
       first.table.unitsRetry?.apply(expanded.lines)
-      first.table.scheduleRetry?.apply(expanded.lines)
+      first.table.scheduleRetry?.apply(expanded.lines, false, expanded.pass)
       recoverTableFields(first.table, expanded.table)
       if (recoverTrailingSubjects(first.table, expanded.table)) trailingScheduleRetry = expanded.table.scheduleRetry
     }
@@ -219,7 +222,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     options.onStage?.('rechecking-details')
     const reading = await recognizeArea(bottom, [left, right], top, upscale, backgroundRemoval).catch(() => undefined)
     options.signal?.throwIfAborted()
-    if (reading) for (const column of columns) column.apply(reading.lines, true)
+    if (reading) for (const column of columns) column.apply(reading.lines, true, reading.pass)
   }
 
   const unitsRetry = first.table.unitsRetry
@@ -249,5 +252,15 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   } }], 2, true)
   options.signal?.throwIfAborted()
   requireScheduleAgreement(first.table)
+  reconcileClassroomReadings(first.table)
+  if (expanded) {
+    const other = first.table === initialTable ? expanded.table : initialTable
+    for (const reading of other.unassignedMeetingReadings) {
+      const alreadyRetained = first.table.unassignedMeetingReadings.some(retained => retained.pass === reading.pass
+        && retained.rowY === reading.rowY && retained.schedule.rawText === reading.schedule.rawText
+        && retained.classroom.rawText === reading.classroom.rawText)
+      if (!alreadyRetained) first.table.unassignedMeetingReadings.push(reading)
+    }
+  }
   return scoreForm(first, studentNumber, currentYear)
 }

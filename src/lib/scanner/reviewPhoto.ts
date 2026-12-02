@@ -1,34 +1,35 @@
-import type { AcademicDetails } from '../registration.ts'
+import { RegistrationRequestError } from '../registration.ts'
+import type { ReviewDraft } from '../registrationMeetings.ts'
 import { RTU_PROGRAM_CODE } from '../registrationValidation.ts'
 import type { ScanResult } from './registrationForm.ts'
 import { scanRegistrationPhoto } from './scanPhoto.ts'
 
-function joinMeetings(values: string[]) {
-  return values.some(Boolean) ? values.join('; ') : ''
-}
-
-export function reviewDraftFromScan({ extracted, checks }: ScanResult) {
+export function reviewDraftFromScan({ extracted, checks }: ScanResult): ReviewDraft {
   const passed = (id: string) => checks.some(check => check.id === id && check.passed)
-  const academic: AcademicDetails = {
+  const academic: ReviewDraft['academic'] = {
     schoolYearSemester: passed('term') ? extracted.term?.value ?? '' : '',
     courseNumber: passed('course-number') ? extracted.courseNumber?.value ?? '' : '',
     section: extracted.blockSection?.value ?? '',
     totalUnits: passed('printed-units') ? extracted.totalUnits?.value ?? '' : '',
-    subjects: extracted.subjects.map(subject => ({
+    subjects: extracted.subjects.map((subject, sourceIndex) => ({
+      sourceIndex,
       code: subject.review.includes('code') ? '' : subject.code.value,
       description: subject.review.includes('description') ? '' : subject.description.value,
       units: subject.review.includes('units') ? '' : subject.units.value,
       section: subject.review.includes('section') ? '' : subject.section.value,
-      // Retain the order of continuation meetings without counting a subject's units twice.
-      schedule: joinMeetings(subject.meetings.map(meeting => meeting.scheduleStatus === 'review' ? '' : meeting.schedule.value)),
-      classroom: joinMeetings(subject.meetings.map(meeting => meeting.classroomStatus === 'review' ? '' : meeting.classroom.value)),
+      meetings: subject.meetings.map((meeting, index) => ({
+        id: `scan-${index}`, sourceIndex: index,
+        schedule: meeting.scheduleStatus === 'review' ? '' : meeting.schedule.value,
+        classroom: meeting.classroomStatus === 'review' ? '' : meeting.classroom.value,
+        needsReview: { schedule: meeting.scheduleStatus === 'review', classroom: meeting.classroomStatus === 'review' },
+        verified: { schedule: false, classroom: false },
+      })),
     })),
   }
   return {
     academic,
     corStudentNumber: passed('identity') ? extracted.studentNumber?.value ?? '' : '',
     corProgramCode: passed('program') ? RTU_PROGRAM_CODE : '',
-    extracted,
   }
 }
 
@@ -41,7 +42,7 @@ export async function readReviewPhoto(token: string, application: { id: string; 
   })
   if (!response.ok) {
     const failure = await response.json().catch(() => null) as { error?: string } | null
-    throw new Error(failure?.error || 'The original photo could not be loaded.')
+    throw new RegistrationRequestError(response.status, failure?.error || 'The original photo could not be loaded.')
   }
   const photo = await response.blob()
   if (!/^image\/(jpeg|png)$/i.test(photo.type)) throw new Error('Auto-fill requires a JPEG or PNG registration photo.')
@@ -56,7 +57,8 @@ export async function readReviewPhoto(token: string, application: { id: string; 
   try {
     const scan = scanRegistrationPhoto(new File([photo], 'registration-form', { type: photo.type }), application.personal.studentNumber,
       { fullForm: true, signal: scanSignal })
-    return reviewDraftFromScan(await Promise.race([scan, interrupted]))
+    const result = await Promise.race([scan, interrupted])
+    return { draft: reviewDraftFromScan(result), scan: result }
   } finally {
     scanSignal.removeEventListener('abort', abort)
   }

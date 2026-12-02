@@ -1,7 +1,6 @@
 import type { Application, Subject } from '../lib/registration';
+import RecordedMeetings from '../components/RecordedMeetings';
 const subjectFields = [
-    ['schedule', 'Schedule'],
-    ['classroom', 'Classroom'],
     ['section', 'Section'],
     ['units', 'Units'],
 ] as const;
@@ -27,10 +26,12 @@ export function ApprovedSchedule({ application }: { application: Application }) 
                 <table className="approved-schedule-table">
                     <thead><tr>
                         <th scope="col">Subject</th>
+                        <th scope="col">Meeting details</th>
                         {subjectFields.map(([field, label]) => <th key={field} scope="col">{label}</th>)}
                     </tr></thead>
                     <tbody>{academic.subjects.map((subject, index) => <tr key={index}>
                         <th scope="row"><SubjectName subject={subject} /></th>
+                        <td><RecordedMeetings subject={subject} /></td>
                         {subjectFields.map(([field]) => <td key={field}>{subject[field] || '—'}</td>)}
                     </tr>)}</tbody>
                 </table>
@@ -41,6 +42,7 @@ export function ApprovedSchedule({ application }: { application: Application }) 
                             <dt>{label}</dt>
                             <dd>{subject[field] || '—'}</dd>
                         </div>)}</dl>
+                        <RecordedMeetings subject={subject} />
                     </li>)}
                 </ul>
             </div>

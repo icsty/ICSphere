@@ -30,6 +30,8 @@ const { StudentScreen } = load('src/pages/StudentScreens.tsx')
 const { ApplicantLayout } = load('src/components/ApplicantLayout.tsx')
 const { Onboarding, Verification } = load('src/pages/ApplicantScreens.tsx')
 const { default: RegistrationScanResults } = load('src/pages/RegistrationScanResults.tsx')
+const { default: RegistrationReviewEditor } = load('src/pages/RegistrationReviewEditor.tsx')
+const { default: RecordedMeetings } = load('src/components/RecordedMeetings.tsx')
 const { default: ApprovedProfile } = load('src/pages/ApprovedProfile.tsx')
 const auth = { session: null, loading: false, action: null, configured: true, message: '', signIn() {}, signOut() {} }
 
@@ -123,7 +125,7 @@ function renderScanReview(overrides = {}, scheduleStatus = 'pending', submission
     .concat({ id: 'labels', passed: false, reason: 'Check missing registration fields.' })
   const result = {
     isValid: true, confidence: 0.95, checks, extracted: { subjects: [subject] },
-    failureReasons: ['Check missing registration fields.'], unassignedRows: 0, tableArtifactReadings: [], ...overrides,
+    failureReasons: ['Check missing registration fields.'], unassignedRows: 0, unassignedMeetingReadings: [], tableArtifactReadings: [], ...overrides,
   }
   return renderToStaticMarkup(createElement(RegistrationScanResults, { result, file: {}, onReset() {}, submission }))
 }
@@ -146,6 +148,51 @@ test('a genuinely unresolved row or conflicting schedule keeps its review indica
   assert.match(schedule, /Schedule readings disagree/)
   assert.match(schedule, /Classroom Unassigned/)
   assert.doesNotMatch(schedule, /Check classroom against the form/)
+})
+
+test('administrator review displays the schedule candidate and its unassigned classroom within one meeting', () => {
+  const field = (value, rawText = value, pass = 1) => ({ value, rawText, confidence: 0.95, pass })
+  const monday = field('M 7:30a - 9:00a', 'M0730a:09:00a')
+  const thursday = field('H 7:30a - 9:00a', 'H0730a-09:00a')
+  const room = field('N/A')
+  const subject = {
+    code: field('GE-ELEC14'), description: field('Synthetic elective'), units: field('3.00'), section: field('ICS-01-501A'), review: [],
+    meetings: [
+      { scheduleReadings: [monday, { ...monday, pass: 2 }], classroomReadings: [field('E403')] },
+      { scheduleIssue: 'uncorroborated', scheduleReadings: [thursday, field('H07303-09:00a', 'H07303-09:00a', 2)], classroomReadings: [room] },
+    ],
+  }
+  const draft = {
+    corStudentNumber: '2026-000011', corProgramCode: 'BSINFOTECH',
+    academic: { schoolYearSemester: '2026-1S', courseNumber: 'ICS-01', section: 'ICS-01-501A', totalUnits: '3.00',
+      subjects: [{ code: 'GE-ELEC14', description: 'Synthetic elective', units: '3.00', section: 'ICS-01-501A', sourceIndex: 0, meetings: [
+        { id: 'first', sourceIndex: 0, schedule: monday.value, classroom: 'E403',
+          needsReview: { schedule: false, classroom: false }, verified: { schedule: false, classroom: false } },
+        { id: 'second', sourceIndex: 1, schedule: '', classroom: 'N/A',
+          needsReview: { schedule: true, classroom: false }, verified: { schedule: false, classroom: false } },
+      ] }],
+    },
+  }
+  const scan = { extracted: { subjects: [subject] }, unassignedRows: 0, unassignedMeetingReadings: [] }
+  const html = renderToStaticMarkup(createElement(RegistrationReviewEditor, { draft, scan, onChange() {} }))
+  assert.match(html, /Meeting 1.*value="M 7:30a - 9:00a".*value="E403".*M0730a:09:00a · Passes 1, 2.*Meeting 2/s)
+  assert.match(html, /Meeting 2.*Use H 7:30a - 9:00a from the form.*Classroom Unassigned.*H07303-09:00a/s)
+  assert.doesNotMatch(html, /E403; N\/A/)
+
+  draft.academic.subjects[0].meetings.pop()
+  const removed = renderToStaticMarkup(createElement(RegistrationReviewEditor, { draft, scan, onChange() {} }))
+  assert.match(removed, /Readings for removed meetings.*H07303-09:00a/s)
+})
+
+test('saved meeting display labels independent N/A fields and preserves ambiguous legacy values', () => {
+  const html = renderToStaticMarkup(createElement(RecordedMeetings, { subject: {
+    schedule: 'M 7:30a - 9:00a; N/A', classroom: 'E403; N/A',
+  } }))
+  assert.match(html, /M 7:30a - 9:00a.*E403.*Schedule Pending.*Classroom Unassigned/s)
+  const legacy = renderToStaticMarkup(createElement(RecordedMeetings, { subject: {
+    schedule: 'M 7:30a - 9:00a', classroom: 'E403; N/A',
+  } }))
+  assert.match(legacy, /As recorded.*E403; N\/A/s)
 })
 
 test('registration confirmation receives split name fields and keeps the raw OCR name available', () => {

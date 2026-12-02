@@ -3,8 +3,10 @@ import { corroborateDescription, descriptionNeedsReview, descriptionReadingsConf
 
 export type OcrLine = { text: string; score: number; poly: readonly (readonly number[])[] }
 export type Field = { rawText: string; value: string; confidence: number }
-type Meeting = {
-  schedule: Field; scheduleReadings: Field[]; classroom: Field; day: string | null
+type MeetingReading = Field & { pass: number }
+export type UnassignedMeetingReading = { pass: number; rowY: number; schedule: Field; classroom: Field }
+export type Meeting = {
+  schedule: Field; scheduleReadings: MeetingReading[]; classroom: Field; classroomReadings: MeetingReading[]; day: string | null
   scheduleStatus: 'timed' | 'pending' | 'review'; classroomStatus: 'assigned' | 'unassigned' | 'review'
   scheduleIssue: 'conflicting' | 'uncorroborated' | 'unreadable' | null
   review: ('schedule' | 'classroom')[]
@@ -20,6 +22,7 @@ export type ScanResult = {
   extracted: Extracted
   failureReasons: string[]
   unassignedRows: number
+  unassignedMeetingReadings: UnassignedMeetingReading[]
   tableArtifactReadings: Field[]
 }
 
@@ -435,7 +438,7 @@ function markerText(value: string) {
   return value.normalize('NFKC').trim().replace(/[⁄∕]/g, '/').replace(/[.·•]+$/u, '').trimEnd()
 }
 
-function isUnscheduled(value: string) {
+export function isUnscheduled(value: string) {
   const marker = dashes(markerText(value)).replace(/(?<=A)\s*\.\s*(?=N)/gi, ' · ')
   return rules.patterns.unscheduled.test(marker) || /^(?:unscheduled|schedule pending)$/i.test(marker)
 }
@@ -514,7 +517,7 @@ function readSubjectUnits(boxes: Box[], height: number, section?: Box) {
 
 export type TableColumnRetry = {
   left: number; right: number; top: number; bottom: number
-  apply: (lines: OcrLine[], fromFocusedCrop?: boolean) => void
+  apply: (lines: OcrLine[], fromFocusedCrop?: boolean, pass?: number) => void
 }
 
 type RetryBounds = Omit<TableColumnRetry, 'apply'>
@@ -530,11 +533,12 @@ type NameRetry = RetryBounds & { read: (lines: OcrLine[]) => Field | undefined }
 export type TableRead = {
   found: boolean; reachedFooter: boolean; subjects: Subject[]; unassigned: number; unassignedUnitRows: number
   artifactReadings: Field[]
+  unassignedMeetingReadings: UnassignedMeetingReading[]
   unitsRetry?: TableColumnRetry; scheduleRetry?: TableColumnRetry
   cellRetries?: Map<Subject, CellRetry[]>
 }
 
-function readMeeting(schedule: Field, classroom: Field): Meeting {
+function readMeeting(schedule: Field, classroom: Field, pass: number): Meeting {
   const parsed = parseMeetingSchedule(schedule.value)
   const pending = isUnscheduled(schedule.value)
   const classroomStatus = classroom.confidence >= rules.minOcrConfidence ? classroomState(classroom.value) : 'review'
@@ -544,8 +548,9 @@ function readMeeting(schedule: Field, classroom: Field): Meeting {
   if (classroomStatus === 'review') review.push('classroom')
   const reading = parsed ? { ...schedule, value: parsed.formatted } : pending ? { ...schedule, value: 'N/A' } : schedule
   return {
-    schedule: reading, scheduleReadings: schedule.rawText ? [reading] : [],
+    schedule: reading, scheduleReadings: schedule.rawText ? [{ ...reading, pass }] : [],
     classroom: classroomStatus === 'unassigned' ? { ...classroom, value: 'N/A' } : classroom,
+    classroomReadings: classroom.rawText ? [{ ...classroom, pass }] : [],
     day: parsed?.day ?? null, scheduleStatus, classroomStatus, scheduleIssue: scheduleStatus === 'review' ? 'unreadable' : null, review,
   }
 }
@@ -566,6 +571,22 @@ function scheduleMeaning(value: string) {
   if (isUnscheduled(value)) return 'pending'
   const parsed = parseMeetingSchedule(value)
   return parsed ? `${[...parsed.days].sort().join('')} ${parsed.time}` : undefined
+}
+
+function scheduleCandidate(reading: Field) {
+  const parsed = parseMeetingSchedule(repairSchedulePunctuation(reading.value))
+  const value = parsed?.formatted ?? (isUnscheduled(reading.value) ? 'N/A' : '')
+  const meaning = scheduleMeaning(value)
+  return meaning ? { value, meaning } : null
+}
+
+export function meetingScheduleCandidates(meeting: Meeting) {
+  const values = new Map<string, string>()
+  for (const reading of meeting.scheduleReadings) {
+    const candidate = scheduleCandidate(reading)
+    if (candidate && !values.has(candidate.meaning)) values.set(candidate.meaning, candidate.value)
+  }
+  return [...values.values()]
 }
 
 function contradictsTimedReading(reading: Field, candidate: Field) {
@@ -589,17 +610,16 @@ export function requireScheduleAgreement(table: TableRead) {
   for (const { meetings } of table.subjects) for (const meeting of meetings) {
     const readings = meeting.scheduleReadings
     const candidates = readings.flatMap(reading => {
-      const parsed = parseMeetingSchedule(repairSchedulePunctuation(reading.value))
-      const value = parsed?.formatted ?? reading.value
-      const meaning = scheduleMeaning(value)
-      return meaning ? [{ reading: { ...reading, value }, meaning }] : []
+      const candidate = scheduleCandidate(reading)
+      return candidate ? [{ reading: { ...reading, value: candidate.value }, meaning: candidate.meaning }] : []
     })
     const acceptable = candidates.filter(({ reading }) => reading.confidence >= rules.minOcrConfidence)
     const candidate = acceptable[0]
     const comparable = candidate?.meaning === 'pending' ? acceptable : candidates
     const conflict = new Set(comparable.map(({ meaning }) => meaning)).size > 1 || Boolean(candidate && candidate.meaning !== 'pending'
       && readings.some(reading => !scheduleMeaning(reading.value) && contradictsTimedReading(reading, candidate.reading)))
-    const issue = conflict ? 'conflicting' : !candidate ? 'unreadable' : candidate.meaning !== 'pending' && acceptable.length < 2 ? 'uncorroborated' : null
+    const agreeingPasses = new Set(acceptable.filter(reading => reading.meaning === candidate?.meaning).map(({ reading }) => reading.pass))
+    const issue = conflict ? 'conflicting' : !candidate ? 'unreadable' : candidate.meaning !== 'pending' && agreeingPasses.size < 2 ? 'uncorroborated' : null
     meeting.scheduleIssue = issue
     if (candidate) meeting.schedule = candidate.reading
     meeting.scheduleStatus = issue ? 'review' : candidate?.meaning === 'pending' ? 'pending' : 'timed'
@@ -609,30 +629,73 @@ export function requireScheduleAgreement(table: TableRead) {
   }
 }
 
+export function reconcileClassroomReadings(table: TableRead) {
+  for (const { meetings } of table.subjects) for (const meeting of meetings) {
+    const readable = meeting.classroomReadings.flatMap(reading => {
+      const status = classroomState(reading.value)
+      if (reading.confidence < rules.minOcrConfidence || status === 'review') return []
+      return [{ reading, status, value: status === 'unassigned' ? 'N/A' : reading.value }]
+    })
+    const original = readable[0]
+    const conflict = new Set(readable.map(({ value }) => value.toUpperCase().replace(/\s+/g, ' '))).size > 1
+    meeting.classroomStatus = original && !conflict ? original.status : 'review'
+    if (original) meeting.classroom = { ...original.reading, value: original.value }
+    meeting.review = meeting.review.filter(field => field !== 'classroom')
+    if (meeting.classroomStatus === 'review') meeting.review.push('classroom')
+  }
+}
+
+function addMeetingReading(readings: MeetingReading[], field: Field, pass: number) {
+  if (field.rawText && !readings.some(reading => reading.pass === pass && reading.rawText === field.rawText)) {
+    readings.push({ ...field, pass })
+  }
+}
+
 function createScheduleRetry(
   meetings: Map<number, Meeting>, baselines: number[], bounds: Omit<TableColumnRetry, 'apply'>, height: number, slope: number,
-  scheduleOffset: number,
+  scheduleOffset: number, classroomOffset: number, nextPass: (pass?: number) => number, unassigned: UnassignedMeetingReading[],
 ): TableColumnRetry {
   const { left, right, top, bottom } = bounds
   return {
     ...bounds,
-    apply(lines, restoreColons = false) {
-      const readings = new Map<number, Box[]>()
+    apply(lines, fromFocusedCrop = false, pass) {
+      const passId = nextPass(pass)
+      const schedules = new Map<number, Box[]>()
+      const classrooms = new Map<number, Box[]>()
+      const orphaned: Box[] = []
       for (const box of groupRows(lines, slope).boxes) {
         const y = box.y + slope * (box.x + box.right) / 2
-        if (box.x < left || box.right > right || y < top || y > bottom) continue
-        const index = nearestTableRow(box.y - scheduleOffset, baselines, height, 0.85)
-        if (index === undefined || !meetings.has(index)) continue
+        const inSchedule = box.x >= left && box.right <= right
+        const inClassroom = !inSchedule && !fromFocusedCrop && box.x >= right - height * rules.columnTolerance
+        if ((!inSchedule && !inClassroom) || y < top || y > bottom) continue
+        const alignedY = box.y - (inSchedule ? scheduleOffset : classroomOffset)
+        const index = nearestTableRow(alignedY, baselines, height, 0.85)
+        if (index === undefined || !meetings.has(index)) {
+          orphaned.push({ ...box, y: alignedY })
+          continue
+        }
+        const readings = inSchedule ? schedules : classrooms
         const parts = readings.get(index) ?? []
         parts.push(box)
         readings.set(index, parts)
       }
-      for (const [index, parts] of readings) {
-        const field = joinSchedule(parts.sort((a, b) => a.x - b.x))
-        if (restoreColons) field.value = repairSchedulePunctuation(field.value)
-        const meeting = meetings.get(index)!
-        const observed = readMeeting(field, meeting.classroom)
-        if (observed.scheduleReadings.length) meeting.scheduleReadings.push(observed.schedule)
+      for (const [index, parts] of schedules) {
+        addMeetingReading(meetings.get(index)!.scheduleReadings, joinSchedule(parts.sort((a, b) => a.x - b.x)), passId)
+      }
+      for (const [index, parts] of classrooms) {
+        addMeetingReading(meetings.get(index)!.classroomReadings, joinClassroom(parts.sort((a, b) => a.x - b.x)), passId)
+      }
+      for (const row of clusterRows(orphaned, height)) {
+        const schedule = joinSchedule(row.filter(box => box.right <= right))
+        const classroom = joinClassroom(row.filter(box => box.right > right))
+        const rowY = mean(row.map(box => box.y))
+        const meetingText = scheduleCandidate(schedule) || /^(?:[MTWHFSU][\s.,:/-]*\d|N\s*[/I1|]?\s*A)/i.test(schedule.value)
+        if ((meetingText || classroomState(classroom.value) !== 'review')
+          && !unassigned.some(reading => reading.pass === passId && Math.abs(reading.rowY - rowY) <= height
+            && (!schedule.rawText || reading.schedule.rawText === schedule.rawText)
+            && (!classroom.rawText || reading.classroom.rawText === classroom.rawText))) {
+          unassigned.push({ pass: passId, rowY, schedule, classroom })
+        }
       }
     },
   }
@@ -640,12 +703,12 @@ function createScheduleRetry(
 
 function createCellRetry(
   field: FieldRetry['field'], bounds: RetryBounds, height: number, slope: number,
-  needed: FieldRetry['needed'], belongsToCell: (box: Box) => boolean, accept: (reading: Field) => void,
+  needed: FieldRetry['needed'], belongsToCell: (box: Box) => boolean, accept: (reading: Field, pass?: number) => void,
 ): FieldRetry {
-  return { ...bounds, field, needed, apply(lines) {
+  return { ...bounds, field, needed, apply(lines, _fromFocusedCrop, pass) {
     if (!needed()) return
     const reading = readRetryCell(lines, bounds, height, slope, belongsToCell)
-    if (reading) accept(reading)
+    if (reading) accept(reading, pass)
   } }
 }
 
@@ -732,8 +795,15 @@ function linkUnitFragments(
   return unitBaselines
 }
 
-function readTable(rows: Box[][], header: TableHeader, height: number, slope: number): TableRead {
+function readTable(rows: Box[][], header: TableHeader, height: number, slope: number, pass: number): TableRead {
   const subjects: Subject[] = []
+  const unassignedMeetingReadings: UnassignedMeetingReading[] = []
+  let lastPass = pass
+  const nextPass = (observedPass?: number) => {
+    const id = observedPass ?? lastPass + 1
+    lastPass = Math.max(id, lastPass)
+    return id
+  }
   let unassigned = 0
   const columnAt = (x: number) => header.columns.findLastIndex(column => x >= column.x - height * rules.columnTolerance)
   const body = rows.slice(header.end + 1)
@@ -815,7 +885,7 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
       section.value = sectionCode(sectionEvidence[0].value)
       section.confidence = sectionEvidence[0].confidence
     }
-    const meeting = readMeeting(schedule, classroom)
+    const meeting = readMeeting(schedule, classroom, pass)
     const followsMeeting = meetingsByRow.has(index - 1) || (unitFragments.at(-1) === index - 1
       && subjectsByRow.has(index - 2) && !sectionAnchors[index - 2])
     if (rules.patterns.subject.test(code.value)) {
@@ -836,6 +906,7 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
       subjects.at(-1)?.meetings.push(meeting)
     } else {
       if (!code.value && !description.value && sectionAnchors[index]) unitFragments.push(index)
+      if (schedule.rawText || classroom.rawText) unassignedMeetingReadings.push({ pass, rowY: y, schedule, classroom })
       unassigned++
       continue
     }
@@ -851,7 +922,10 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     if (needsReview) subject.review.push('units')
   }
   const linkedFragments = unitFragments.filter(index => unitBaselines[index] === undefined).length
-  const table: TableRead = { found: true, reachedFooter: end >= 0, subjects, unassigned, unassignedUnitRows: unassigned - linkedFragments, artifactReadings }
+  const table: TableRead = {
+    found: true, reachedFooter: end >= 0, subjects, unassigned, unassignedUnitRows: unassigned - linkedFragments,
+    artifactReadings, unassignedMeetingReadings,
+  }
   const footerY = body[end]?.length ? Math.min(...body[end].map(box => box.y + slope * (box.x + box.right) / 2)) : Infinity
   function cellRegion(column: number, row: number, baselines: number[]) {
     const heading = header.columns[column]
@@ -863,7 +937,7 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     return { bounds, center, belongsToCell: (box: Box) => nearestTableRow(box.y - offset, baselines, height, 0.9) === row }
   }
 
-  function retryCell(field: FieldRetry['field'], column: number, row: number, baselines: number[], needed: FieldRetry['needed'], accept: (reading: Field) => void) {
+  function retryCell(field: FieldRetry['field'], column: number, row: number, baselines: number[], needed: FieldRetry['needed'], accept: (reading: Field, pass?: number) => void) {
     const { bounds, belongsToCell } = cellRegion(column, row, baselines)
     return createCellRetry(field, bounds, height, slope, needed, belongsToCell, accept)
   }
@@ -890,7 +964,7 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     const subject = subjects.find(item => item.meetings.includes(meeting))!
     cellRetries.get(subject)?.push(retryCell('schedule', scheduleColumn, row, scheduleBaselines,
       () => meeting.scheduleIssue === 'unreadable' && (!meeting.scheduleReadings.length || meeting.scheduleReadings.some(reading => /^\s*N/i.test(reading.rawText))),
-      reading => { meeting.scheduleReadings.push(readMeeting(reading, meeting.classroom).schedule) }))
+      (reading, observedPass) => addMeetingReading(meeting.scheduleReadings, reading, nextPass(observedPass))))
   }
   if (meetingsByRow.size) {
     const left = scheduleHeading.x - height * rules.columnTolerance
@@ -899,7 +973,9 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     const top = Math.min(...centers) - height * 1.5
     const bottom = Math.min(Math.max(...centers) + height * 1.5, footerY)
     if (right > left && bottom > top) {
-      table.scheduleRetry = createScheduleRetry(meetingsByRow, scheduleBaselines, { left, right, top, bottom }, height, slope, scheduleOffset)
+      const classroomOffset = header.columns[scheduleColumn + 1].y - baseline
+      table.scheduleRetry = createScheduleRetry(meetingsByRow, scheduleBaselines, { left, right, top, bottom }, height, slope,
+        scheduleOffset, classroomOffset, nextPass, unassignedMeetingReadings)
     }
   }
   if (!subjects.some(subject => subject.review.includes('units'))) return table
@@ -962,7 +1038,8 @@ export function readStudentNumber(lines: OcrLine[], pageWidth: number, currentYe
   return readableField('studentNumber', metadata.studentNumber, currentYear) ? metadata.studentNumber : undefined
 }
 
-export function parseForm(lines: OcrLine[], imageWidth?: number, currentYear = new Date().getFullYear(), checkStudentNumber?: (number: Field | undefined) => void): ParsedForm {
+export function parseForm(lines: OcrLine[], imageWidth?: number, currentYear = new Date().getFullYear(),
+  checkStudentNumber?: (number: Field | undefined) => void, pass = 1): ParsedForm {
   const { boxes, rows, height, slope } = groupRows(lines)
   const width = imageWidth ?? Math.max(1, ...boxes.map(box => box.right))
   const table = tableHeader(rows, height, width)
@@ -981,7 +1058,9 @@ export function parseForm(lines: OcrLine[], imageWidth?: number, currentYear = n
     metadata,
     headers,
     nameRetry: locateNameRetry(metadataBoxes, metadata.studentName, height, slope),
-    table: table ? readTable(rows, table, height, slope) : { found: false, reachedFooter: false, subjects: [], unassigned: 0, unassignedUnitRows: 0, artifactReadings: [] },
+    table: table ? readTable(rows, table, height, slope, pass) : {
+      found: false, reachedFooter: false, subjects: [], unassigned: 0, unassignedUnitRows: 0, artifactReadings: [], unassignedMeetingReadings: [],
+    },
   }
 }
 
@@ -1057,7 +1136,8 @@ export function scoreForm({ metadata, headers, table }: ParsedForm, expectedNumb
   if (confidence < rules.minScore) failureReasons.push('The overall form match is too low. Review the fields or retake the photo.')
   const isValid = headers[0] && program && studentNumber && numberMatch && studentName && term && totalUnits
     && confident && completeRows && unitsMatch && confidence >= rules.minScore
-  return { isValid, confidence, checks, extracted, failureReasons, unassignedRows: table.unassigned, tableArtifactReadings: table.artifactReadings }
+  return { isValid, confidence, checks, extracted, failureReasons, unassignedRows: table.unassigned,
+    unassignedMeetingReadings: table.unassignedMeetingReadings, tableArtifactReadings: table.artifactReadings }
 }
 
 export function validateForm(lines: OcrLine[], expectedNumber?: string, currentYear = new Date().getFullYear()): ScanResult {

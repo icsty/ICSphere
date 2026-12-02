@@ -344,3 +344,19 @@ test('manual approval requires the printed identity, program and complete academ
   assert.equal(args.p_evidence.programCode,'BSINFOTECH')
   assert.equal(args.p_academic.subjects[0].code,'TEST101')
 })
+
+test('manual approval sends the corrected schedule and classroom positions to the decision transaction', async () => {
+  const api = server({ account: { role: 'ADMIN', status: 'ACTIVE' }, documentAvailable: true,
+    application: { status: 'pending', version: 7, personal, manual_submission_id: submissionId } })
+  const subject = { ...academic.subjects[0], schedule: 'M 7:30a - 9:00a; H 7:30a - 9:00a', classroom: 'E403; N/A' }
+  const result = await api.request({
+    action: 'review', id: '00000000-0000-4000-8000-000000000002', version: 7, decision: 'approved',
+    corStudentNumber: personal.studentNumber, corProgramCode: 'BSINFOTECH', confirmedAgainstForm: true,
+    academic: { ...academic, subjects: [subject] },
+  })
+  assert.equal(result.status, 200)
+  const [, name, args] = api.calls.find(call => call[0] === 'rpc')
+  assert.equal(name, 'registration_review')
+  assert.equal(args.p_version, 7)
+  assert.deepEqual({ ...args.p_academic.subjects[0] }, subject)
+})

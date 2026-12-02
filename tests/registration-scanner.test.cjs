@@ -15,9 +15,11 @@ function load(file, overrides = {}) {
 }
 
 const { validateForm, parseForm, scoreForm, fuzzyMatch, editDistance, corroborateStudentName, formatStudentName, splitRegistrationName, parseMeetingSchedule, reviewMeetingSchedule,
-  requireScheduleAgreement } = load('src/lib/scanner/registrationForm.ts')
+  meetingScheduleCandidates, reconcileClassroomReadings, requireScheduleAgreement } = load('src/lib/scanner/registrationForm.ts')
 const { rules } = load('src/lib/scanner/registrationFormRules.ts')
 const { reviewDraftFromScan } = load('src/lib/scanner/reviewPhoto.ts', { './scanPhoto.ts': {} })
+const { addReviewScan, emptyReviewDraft, matchingReviewDraft, savedMeetingPairs, serializeReviewAcademic } = load('src/lib/registrationMeetings.ts')
+const { validateAcademic } = load('src/lib/registration.ts')
 
 function fixture() {
   const lines = []
@@ -471,10 +473,11 @@ test('the JPEG false Thursday and actual OCR alternatives remain reviewable with
     assert.equal(meeting.schedule.rawText, 'H12:30p-03:30p')
     assert.ok(meeting.scheduleReadings.some(reading => reading.rawText === alternate))
     assert.ok(reviewMeetingSchedule(meeting.schedule.value, meeting.schedule.value, false, true).needsConfirmation)
-    const draft = reviewDraftFromScan(scoreForm(form, undefined, 2026))
-    assert.equal(draft.academic.subjects.at(-1).schedule, '')
-    assert.equal(draft.academic.subjects.at(-1).classroom, 'E405')
-    assert.equal(draft.extracted.subjects.at(-1).meetings[0].schedule.rawText, 'H12:30p-03:30p')
+    const scan = scoreForm(form, undefined, 2026)
+    const draft = reviewDraftFromScan(scan)
+    assert.equal(draft.academic.subjects.at(-1).meetings[0].schedule, '')
+    assert.equal(draft.academic.subjects.at(-1).meetings[0].classroom, 'E405')
+    assert.equal(scan.extracted.subjects.at(-1).meetings[0].schedule.rawText, 'H12:30p-03:30p')
   }
 })
 
@@ -928,10 +931,101 @@ test('administrator review prefills the scanned COR and retains multiple meeting
   assert.equal(draft.academic.totalUnits, '24.00')
   assert.equal(draft.academic.subjects.length, 11)
   assert.equal(draft.academic.subjects[0].units, '3.00')
-  assert.equal(draft.academic.subjects[0].schedule, 'M 7:30a - 9:00a; H 7:30a - 9:00a')
-  assert.equal(draft.academic.subjects[0].classroom, 'E403; N/A')
-  assert.equal(draft.academic.subjects[2].schedule, '')
-  assert.equal(draft.academic.subjects[9].schedule, 'N/A')
+  const meetings = draft.academic.subjects[0].meetings
+  assert.deepEqual(Array.from(meetings, ({ schedule, classroom }) => [schedule, classroom]), [
+    ['M 7:30a - 9:00a', 'E403'], ['H 7:30a - 9:00a', 'N/A'],
+  ])
+  assert.equal(draft.academic.subjects[2].meetings[0].schedule, '')
+  assert.equal(draft.academic.subjects[9].meetings[0].schedule, 'N/A')
+})
+
+test('one Thursday candidate and garbled evidence stay in the same meeting and count independent passes', () => {
+  function readings(monday, thursday) {
+    return referenceFixture().map(line => line.text === 'M 07:30a - 09:00a' ? { ...line, text: monday }
+      : line.text === 'H 07:30a - 09:00a' ? { ...line, text: thursday } : line)
+  }
+  const original = readings('M0730a:09:00a', 'H0730a-09:00a')
+  const form = parseForm(original, 1762, 2026)
+  const { table } = form
+  const [first, second] = table.subjects[0].meetings
+  table.scheduleRetry.apply(readings('M0730a:09:00a', 'H07.30a-0900a'), true, 1)
+  table.scheduleRetry.apply(readings('M0730a:09:00a', 'H07303-09:00a'), true, 2)
+  requireScheduleAgreement(table)
+  assert.equal(first.scheduleStatus, 'timed')
+  assert.equal(second.scheduleIssue, 'uncorroborated')
+  assert.equal(second.classroomStatus, 'unassigned')
+  assert.deepEqual(Array.from(meetingScheduleCandidates(second)), ['H 7:30a - 9:00a'])
+  assert.deepEqual(Array.from(second.scheduleReadings, reading => [reading.rawText, reading.pass]), [
+    ['H0730a-09:00a', 1], ['H07.30a-0900a', 1], ['H07303-09:00a', 2],
+  ])
+  const draft = reviewDraftFromScan(scoreForm(form, undefined, 2026))
+  const pending = validateAcademic(serializeReviewAcademic(draft.academic)).subjects[0]
+  assert.deepEqual(Array.from(savedMeetingPairs(pending), ({ schedule, classroom }) => [schedule, classroom]), [
+    ['M 7:30a - 9:00a', 'E403'], ['', 'N/A'],
+  ])
+  draft.academic.subjects[0].meetings[1].schedule = meetingScheduleCandidates(second)[0]
+  const approved = validateAcademic(serializeReviewAcademic(draft.academic)).subjects[0]
+  assert.equal(approved.schedule, 'M 7:30a - 9:00a; H 7:30a - 9:00a')
+  assert.equal(approved.classroom, 'E403; N/A')
+
+  table.scheduleRetry.apply(original, true, 3)
+  requireScheduleAgreement(table)
+  assert.equal(second.scheduleStatus, 'timed')
+  table.scheduleRetry.apply(readings('M0730a:09:00a', 'H0800a-09:00a'), true, 4)
+  requireScheduleAgreement(table)
+  assert.equal(second.scheduleIssue, 'conflicting')
+  assert.equal(table.subjects[0].meetings.length, 2)
+})
+
+test('unassigned continuation evidence retains both cells without moving them to a neighboring subject', () => {
+  const original = referenceFixture()
+  const lines = original.concat({ text: 'X', score: 0.94, poly: [[925, 558], [934, 558], [934, 576], [925, 576]] })
+  const form = parseForm(lines, 1762, 2026)
+  form.table.scheduleRetry.apply(original, false, 2)
+  const result = scoreForm(form, undefined, 2026)
+  assert.equal(result.extracted.subjects[0].meetings.length, 1)
+  assert.equal(result.extracted.subjects[1].meetings.length, 1)
+  assert.equal(result.unassignedRows, 1)
+  assert.deepEqual(Array.from(result.unassignedMeetingReadings, reading => [reading.pass, reading.schedule.rawText, reading.classroom.rawText]), [
+    [1, 'H 07:30a - 09:00a', 'N/A'], [2, 'H 07:30a - 09:00a', 'N/A'],
+  ])
+})
+
+test('room readings attach to their own meeting and retain a credible disagreement', () => {
+  const lines = referenceFixture()
+  const { table } = parseForm(lines, 1762, 2026)
+  table.scheduleRetry.apply(lines.map(line =>
+    line.text === 'N/A' && line.poly[0][1] === 558 ? { ...line, text: 'E408' } : line), false, 2)
+  reconcileClassroomReadings(table)
+  const [first, second] = table.subjects[0].meetings
+  assert.equal(first.classroom.value, 'E403')
+  assert.equal(first.classroomStatus, 'assigned')
+  assert.equal(second.classroomStatus, 'review')
+  assert.deepEqual(Array.from(second.classroomReadings, reading => reading.rawText), ['N/A', 'E408'])
+})
+
+test('historic mismatched or ambiguous lists retain their as-recorded display', () => {
+  for (const pair of [
+    { schedule: 'M 7:30a - 9:00a', classroom: 'E403; N/A' },
+    { schedule: 'See COR; varies', classroom: 'E403; N/A' },
+  ]) assert.equal(savedMeetingPairs(pair), null)
+})
+
+test('a scan retry keeps edited values and original evidence for the matching application version', () => {
+  const draft = emptyReviewDraft()
+  const scan = { extracted: { subjects: [] } }
+  const initial = addReviewScan({ version: 7, draft: emptyReviewDraft() }, draft, scan)
+  assert.equal(initial.scan, scan)
+
+  initial.draft.academic.subjects[0].meetings[0].classroom = 'E403'
+  const edited = { ...initial, edited: true }
+  const retry = { extracted: { subjects: [] } }
+  const result = addReviewScan(edited, emptyReviewDraft(), retry)
+  assert.equal(result.draft.academic.subjects[0].meetings[0].classroom, 'E403')
+  assert.equal(result.scan, scan)
+  assert.equal(result.retryScans[0], retry)
+  assert.equal(matchingReviewDraft(result, 7), result)
+  assert.equal(matchingReviewDraft(result, 8), undefined)
 })
 
 test('reference geometry recovers split and off-baseline metadata, 11 subjects, and 24 units', () => {

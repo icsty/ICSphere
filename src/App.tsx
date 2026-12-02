@@ -21,7 +21,8 @@ const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(modu
 
 function App() {
   const auth = useAuth()
-  const [route, setRoute] = useState(() => readRoute(window.location.pathname))
+  const [location, setLocation] = useState(() => ({ path: readRoute(window.location.pathname), search: window.location.search }))
+  const route = location.path
   const [submissionReceipt, setSubmissionReceipt] = useState<{ userId: string; receipt: RegistrationReceipt } | null>(null)
   const userId = auth.session?.user.id
   const skipRegistrationLookup = import.meta.env.DEV && (route === '/preview/profile' || route === '/preview/dashboard')
@@ -42,7 +43,7 @@ function App() {
     function onPopState() {
       const path = readRoute(window.location.pathname)
       if (path !== '/verification') setSubmissionReceipt(null)
-      setRoute(path)
+      setLocation({ path, search: window.location.search })
     }
     function onLinkClick(event: MouseEvent) {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -133,9 +134,10 @@ function App() {
 
   if (administrator && screen.path.startsWith('/admin')) return <ApplicantLayout auth={auth} path={screen.path} preview={false}>
     <Suspense fallback={<p role="status">Loading administration…</p>}>
-      {screen.path === '/admin' && <AdminDashboard />}
+      {screen.path === '/admin' && <AdminDashboard key={userId} token={auth.session?.access_token || ''} />}
       {screen.path === '/admin/announcements' && <AdminAnnouncements />}
-      {screen.path === '/admin/registrations' && <RegistrationReview auth={auth} />}
+      {screen.path === '/admin/registrations' && <RegistrationReview key={userId} auth={auth}
+        requestedId={new URLSearchParams(location.search).get('application')} />}
     </Suspense>
   </ApplicantLayout>
 

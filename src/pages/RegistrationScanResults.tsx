@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import UnassignedMeetingEvidence from '../components/UnassignedMeetingEvidence'
 import { classroomState, formatStudentName, reviewMeetingSchedule, type Field, type ScanResult, type Subject } from '../lib/scanner/registrationForm'
 import { rules } from '../lib/scanner/registrationFormRules'
 import RegistrationSubmission, { type RegistrationSubmissionProps } from './RegistrationSubmission'
@@ -253,6 +254,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
       </dl>}
 
       {warnings.length > 0 && <ul className="scanner-feedback scanner-warnings">{warnings.map(message => <li key={String(message)}>{message}</li>)}</ul>}
+    <UnassignedMeetingEvidence scan={result} />
       {details.subjects.length > 0 && <section className="scanner-subject-section" aria-labelledby="scanned-subjects">
         <h3 id="scanned-subjects">Subjects</h3>
         <ul className="scanner-subjects">

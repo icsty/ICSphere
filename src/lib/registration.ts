@@ -42,6 +42,10 @@ export type RegistrationAccount = {
     application: Application | null;
     preferredName?: string;
 };
+export type RegistrationQueue = {
+    applications: Pick<Application, 'id' | 'status' | 'version' | 'personal' | 'submitted_at' | 'reviewed_at' | 'review_reason'>[];
+    more: boolean;
+};
 export function formatRegistrationTimestamp(value?: string | null) {
     const timestamp = value ? Date.parse(value) : NaN;
     return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : 'Not recorded';
@@ -146,6 +150,10 @@ export async function registrationRequest<T>(token: string, action?: Record<stri
     if (!response.ok)
         throw new RegistrationRequestError(response.status, typeof result.error === 'string' && result.error || 'The request could not be completed. Please try again.');
     return result;
+}
+
+export function registrationQueue(token: string, status: AccountStatus, offset: number, signal: AbortSignal) {
+    return registrationRequest<RegistrationQueue>(token, { action: 'queue', status, offset }, signal);
 }
 
 export async function readOwnRegistrationDocument(token: string, signal: AbortSignal) {
