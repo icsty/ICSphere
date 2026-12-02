@@ -544,6 +544,55 @@ dialog::backdrop { background: var(--overlay); }
 .applicant-document-information p, .applicant-review-information p { color: var(--secondary-foreground); line-height: 1.8; }
 .applicant-preview-note { color: var(--muted-foreground); font-size: var(--text-caption); margin: 0 0 var(--space-6); }
 .applicant-footer { text-align: center; color: var(--muted-foreground); font-size: var(--text-caption); padding: var(--space-6); border-top: 1px solid var(--border); }
+.registration-screen-heading p { max-inline-size: 62ch; margin-block-start: var(--space-3); line-height: 1.6; }
+.registration-progress { margin-block-end: var(--space-8); }
+.registration-progress h2, .registration-photo-guide h2 { font-size: var(--text-card); line-height: 1.4; }
+.registration-progress-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) 0;
+  list-style: none;
+  border-block: 1px solid var(--border);
+}
+.registration-progress-list li {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-control);
+}
+.registration-progress-list li[aria-current="step"] { background: var(--primary-subtle); }
+.registration-step-number {
+  display: grid;
+  place-items: center;
+  inline-size: var(--space-7);
+  block-size: var(--space-7);
+  border: 1px solid var(--input-border);
+  border-radius: 50%;
+  background: var(--surface);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+.registration-progress-list [aria-current="step"] .registration-step-number { background: var(--primary-action); border-color: var(--primary-action); color: var(--primary-foreground); }
+.registration-step-label { display: block; font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
+.registration-step-status { display: block; margin-block-start: var(--space-1); color: var(--secondary-foreground); font-size: var(--text-caption); line-height: 1.5; }
+.registration-photo-guide { margin-block-end: var(--space-6); }
+.registration-photo-guide ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-inline-start: var(--space-5);
+  list-style: disc;
+  color: var(--secondary-foreground);
+  font-size: var(--text-body);
+  line-height: 1.6;
+}
+.registration-photo-formats, .registration-photo-privacy { color: var(--muted-foreground); font-size: var(--text-caption); line-height: 1.5; }
+.registration-photo-formats { margin: 0 0 var(--space-5); }
+.registration-photo-formats strong { color: var(--secondary-foreground); font-weight: 600; }
+.registration-photo-privacy { margin: var(--space-2) 0 0; }
 .registration-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-panel); padding: var(--space-8); min-width: 0; }
 .registration-identity { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-5) var(--space-6); padding: 0 0 var(--space-6); margin: 0 0 var(--space-6); border-bottom: 1px solid var(--border); }
 .registration-identity dt { font-size: var(--text-caption); color: var(--muted-foreground); margin-bottom: var(--space-1); }
@@ -557,6 +606,9 @@ dialog::backdrop { background: var(--overlay); }
 .registration-feedback { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-muted); margin-block: var(--space-5); overflow-wrap: anywhere; }
 .registration-feedback[role="alert"] { color: var(--danger); }
 .registration-feedback p { margin: var(--space-2) 0; }
+.registration-confirmation { margin-block: 0 var(--space-4); }
+.registration-confirmation p:last-child { margin-block-end: 0; }
+.registration-confirmation .registration-status { margin: 0 0 0 var(--space-1); }
 .registration-contact { font-size: var(--text-caption); color: var(--muted-foreground); margin: var(--space-6) 0; text-align: center; }
 .registration-contact a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; }
 .registration-original { margin-block: var(--space-6); padding-block: var(--space-4); border-block: 1px solid var(--border); }
@@ -574,20 +626,41 @@ dialog::backdrop { background: var(--overlay); }
 .registration-reason { margin-top: var(--space-6); }
 
 .scanner-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
-.scanner-workspace :where(h3, h4, p) { margin: 0; }
-.scanner-stage { padding: var(--space-4); border-radius: var(--radius-control); background: var(--surface-muted); }
-.scanner-empty { display: grid; gap: var(--space-2); }
-.scanner-empty p { max-width: 48ch; color: var(--secondary-foreground); }
-.scanner-photo { display: block; max-width: 100%; width: auto; height: auto; max-height: min(54vh, 440px); margin-inline: auto; border-radius: var(--radius-small); object-fit: contain; }
-.scanner-toolbar, .scanner-photo-actions, .scanner-result-header, .scanner-result-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.scanner-workspace :where(h2, h3, h4, p) { margin: 0; }
+.scanner-intake {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  transition: background-color var(--duration-interaction) ease, border-color var(--duration-interaction) ease;
+}
+.scanner-intake[data-dragging] { background: var(--primary-subtle); border-color: var(--input-border); }
+.scanner-photo-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+.scanner-photo-heading > div { min-inline-size: 0; }
+.scanner-filename { font-size: var(--text-label); color: var(--secondary-foreground); overflow-wrap: anywhere; }
+.scanner-drop-hint { display: none; color: var(--secondary-foreground); }
+.scanner-intake[data-dragging] .scanner-drop-hint { display: block; font-weight: 600; }
+@media (any-pointer: fine) {
+  .scanner-intake:not([data-scanning]) { border-style: dashed; }
+  .scanner-intake:not([data-scanning]) .scanner-drop-hint { display: block; }
+}
+.scanner-stage { padding: var(--space-3); border-radius: var(--radius-control); background: var(--surface-muted); }
+.scanner-photo { display: block; max-inline-size: 100%; inline-size: auto; block-size: auto; margin-inline: auto; object-fit: contain; }
+.scanner-stage .scanner-photo { max-block-size: min(52dvh, 28rem); border-radius: var(--radius-small); }
+.scanner-toolbar, .scanner-photo-actions, .scanner-result-header, .scanner-result-actions, .scanner-view-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
 .scanner-result-header { justify-content: space-between; }
-.scanner-result-header h2 { overflow-wrap: anywhere; }
-#scan-result:focus, #scanner-progress-label:focus { outline: none; }
-.scanner-result-actions { gap: var(--space-4); }
+.scanner-result-overview, .scanner-result-heading, .scanner-submit-actions { display: grid; justify-items: start; gap: var(--space-3); }
+.scanner-result-heading { gap: var(--space-1); }
+.scanner-result-heading h2 { overflow-wrap: anywhere; }
+#scan-result:focus, .scanner-progress h3:focus { outline: none; }
+.scanner-result-actions > .text-button { margin-inline-start: var(--space-1); }
 .scanner-results-body { display: grid; align-content: start; gap: var(--space-6); max-block-size: min(60dvh, 36rem); overflow-y: auto; scrollbar-gutter: stable; padding: var(--space-1) var(--space-3) var(--space-2) 0; }
-.scanner-privacy { color: var(--muted-foreground); font-size: var(--text-caption); }
-.scanner-progress { display: grid; gap: var(--space-3); padding-block: var(--space-6); }
-.scanner-progress p { margin: 0; font-weight: 500; }
+.scanner-caption, .scanner-privacy { color: var(--muted-foreground); }
+.scanner-privacy { font-size: var(--text-caption); }
+.scanner-progress { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-control); }
+.scanner-progress > button { justify-self: start; }
 .scanner-progress-track { overflow: hidden; height: 6px; border-radius: var(--radius-small); background: var(--surface-muted); }
 .scanner-progress-track::before { display: block; width: 35%; height: 100%; border-radius: inherit; background: var(--primary); content: ''; animation: scan-progress 1.5s ease-in-out infinite; }
 @keyframes scan-progress { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
@@ -621,10 +694,27 @@ dialog::backdrop { background: var(--overlay); }
 .scanner-edit-confirmation { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--space-2); min-height: 40px; }
 .scanner-edit-confirmation input { flex: none; }
 .scanner-form-dialog { width: min(860px, calc(100% - 32px)); max-width: none; max-height: calc(100dvh - 32px); overflow: auto; }
-.scanner-form-dialog .scanner-photo { max-height: none; margin-top: var(--space-4); }
+.scanner-photo-dialog, .registration-submit-dialog { margin: auto; }
+.registration-submission-status:not(:empty) {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.registration-submission-status:empty { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; }
+.registration-submission-status p { color: var(--secondary-foreground); }
+.scanner-form-viewport {
+  max-block-size: min(68dvh, 48rem);
+  margin-top: var(--space-4);
+  overflow: auto;
+  border-radius: var(--radius-small);
+  background: var(--surface-muted);
+}
+.scanner-form-viewport[data-zoomed] .scanner-photo { inline-size: 200%; max-inline-size: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .scanner-progress-track::before { width: 100%; }
+  .scanner-progress-track::before { margin-inline: auto; }
 }
 
 @media (max-width: 560px) {
@@ -636,9 +726,9 @@ dialog::backdrop { background: var(--overlay); }
   .registration-review-toolbar, .registration-review-list li { align-items: stretch; flex-direction: column; }
   .scanner-toolbar > .primary-button { width: 100%; }
   .scanner-photo-actions, .scanner-result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); width: 100%; }
-  .scanner-results > .scanner-result-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
-  .scanner-result-header .text-button { justify-self: start; }
-  .scanner-result-actions > .secondary-button { grid-column: 1 / -1; }
+  .scanner-photo-actions > button, .scanner-result-actions > .secondary-button { padding-inline: var(--space-2); }
+  .scanner-result-actions > .text-button { grid-column: 1 / -1; justify-self: start; }
+  .scanner-submit-actions > .scanner-toolbar { justify-self: stretch; }
   .scanner-results, .scanner-results-body { gap: var(--space-4); }
   .scanner-results-body { max-block-size: 55dvh; }
   .scanner-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -652,4 +742,7 @@ dialog::backdrop { background: var(--overlay); }
   .applicant-header .workspace-account-action { margin-left: auto; }
   .applicant-main { padding-block: var(--space-8) var(--space-12); }
   .applicant-content { padding: var(--space-5); }
+  .registration-screen-heading, .registration-progress { margin-block-end: var(--space-6); }
+  .registration-progress-list { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding-block: var(--space-2); }
+  .registration-progress-list li { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); }
 }

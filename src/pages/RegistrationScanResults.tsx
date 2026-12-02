@@ -30,7 +30,42 @@ export function PhotoPreview({ file }: { file: File }) {
     }
   }, [file])
 
-  return <img className="scanner-photo" ref={image} alt="Your selected registration form" />
+  return <img className="scanner-photo" ref={image} alt="Your selected registration form" draggable={false} />
+}
+
+export function ViewForm({ file, disabled }: { file: File; disabled?: boolean }) {
+  const titleId = useId()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const [zoomed, setZoomed] = useState(false)
+
+  function showForm() {
+    dialog.current?.showModal()
+    setOpen(true)
+  }
+
+  function closeForm() {
+    setOpen(false)
+    setZoomed(false)
+    trigger.current?.focus()
+  }
+
+  return <>
+    <button ref={trigger} type="button" className="secondary-button" disabled={disabled} aria-haspopup="dialog" onClick={showForm}>View form</button>
+    <dialog ref={dialog} className="scanner-form-dialog scanner-photo-dialog" aria-labelledby={titleId} onClose={closeForm}>
+      <form method="dialog" className="scanner-result-header">
+        <h3 id={titleId}>Registration form</h3>
+        <div className="scanner-view-actions">
+          <button type="button" className="secondary-button" onClick={() => setZoomed(value => !value)}>{zoomed ? 'Zoom out' : 'Zoom in'}</button>
+          <button className="secondary-button">Close</button>
+        </div>
+      </form>
+      {open && <div className="scanner-form-viewport" data-zoomed={zoomed || undefined} role="region" aria-label="Scrollable photo of your form" tabIndex={0}>
+        <PhotoPreview file={file} />
+      </div>}
+    </dialog>
+  </>
 }
 
 function EditField({ label, value, needsReview, hint, onChange }: { label: string; value: string; needsReview?: boolean; hint?: string; onChange: (value: string) => void }) {
@@ -116,13 +151,13 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
 }) {
   const [details, setDetails] = useState<EditableDetails>(result.extracted)
   const [editing, setEditing] = useState(false)
+  const [submissionLocked, setSubmissionLocked] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
-  const viewForm = useRef<HTMLButtonElement>(null)
   const check = (id: string) => result.checks.find(item => item.id === id)
   const name = formatStudentName(details.studentName?.value ?? '')
   const number = result.extracted.studentNumber?.value
   const identity = check('identity')
+  const recognition = check('ocr')
   const numberStatus = identity && (!identity.passed || expectedNumber) ? identity.reason : ''
   const canEdit = Boolean(name || details.subjects.length || summaryKeys.some(key => details[key]?.value))
   const reviewName = !check('name')?.passed && details.studentName?.value === result.extracted.studentName?.value
@@ -133,6 +168,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
   const warnings = [
     (!check('university')?.passed || !check('form')?.passed || !check('program')?.passed) && 'Use a clear photo of your RTU BSIT registration form.',
     !number && numberStatus,
+    recognition?.passed === false && recognition.reason,
     reviewName && 'Check the full name against the form.',
     reviewTerm && 'Check the school year and semester against the form.',
     reviewTotal && 'Check the printed total units against the form.',
@@ -141,16 +177,21 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     details.subjects.length > 0 && result.unassignedRows > 0 && 'Some rows could not be assigned to a subject. Compare the subject list with the form.',
     unreadableSchedules && 'Some schedules are still unreadable. Scan a clearer photo to try them all again.',
   ].filter(Boolean)
+  const needsReview = !result.isValid || result.failureReasons.length > 0 || warnings.length > 0
 
   useEffect(() => { heading.current?.focus() }, [])
 
   return <section className="scanner-workspace scanner-results" aria-labelledby="scan-result">
-    <header className="scanner-result-header">
-      <h2 id="scan-result" ref={heading} tabIndex={-1}>{editing ? 'Edit scan details' : name || 'Registration scan'}</h2>
+    <header className="scanner-result-overview">
+      <div className="scanner-result-heading">
+        <span className={`badge ${needsReview ? 'badge--warning' : 'badge--success'}`} id="scan-outcome">{needsReview ? 'Some details need review' : 'Scan completed'}</span>
+        <h2 id="scan-result" aria-describedby="scan-outcome" ref={heading} tabIndex={-1}>{editing ? 'Edit scan details' : name || 'Registration scan'}</h2>
+        <p className="scanner-caption">Compare the scanned details with your registration form.</p>
+      </div>
       <div className="scanner-result-actions">
-        <button ref={viewForm} type="button" className="text-button" onClick={() => dialog.current?.showModal()}>View form</button>
-        {canEdit && <button type="button" className="text-button" onClick={() => setEditing(value => !value)}>{editing ? 'Done editing' : 'Edit details'}</button>}
-        <button type="button" className="secondary-button" onClick={onReset}>Scan another photo</button>
+        <ViewForm file={file} />
+        {canEdit && <button type="button" className="secondary-button" onClick={() => setEditing(value => !value)}>{editing ? 'Done editing' : 'Edit details'}</button>}
+        <button type="button" className="text-button" disabled={submissionLocked} onClick={onReset}>Scan another photo</button>
       </div>
     </header>
 
@@ -185,13 +226,9 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
       </section>}
     </div>
 
-    {submission && <RegistrationSubmission {...submission} file={file} scannedName={name} />}
-    <dialog ref={dialog} className="scanner-form-dialog" aria-labelledby="scanner-form-title" onClose={() => viewForm.current?.focus()}>
-      <form method="dialog" className="scanner-result-header">
-        <h3 id="scanner-form-title">Registration form</h3>
-        <button className="secondary-button">Close</button>
-      </form>
-      <PhotoPreview file={file} />
-    </dialog>
+    {submission && <RegistrationSubmission {...submission} file={file} scannedName={name} onLockChange={locked => {
+      setSubmissionLocked(locked)
+      submission.onLockChange(locked)
+    }} />}
   </section>
 }

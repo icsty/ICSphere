@@ -1,9 +1,11 @@
-import { recognize } from './engine.ts'
+import { recognize, type RecognitionStage } from './engine.ts'
 import { ImageQualityError, prepareImage } from './image.ts'
 import { metadataFieldsNeedingRetry, parseForm, readStudentNumber, scoreForm, type Field, type ScanResult, type Subject, type TableColumnRetry, type TableRead } from './registrationForm.ts'
 import { rules } from './registrationFormRules.ts'
 
 const compact = (value: string) => value.toUpperCase().replace(/\s+/g, '')
+
+export type ScanStage = RecognitionStage | 'preparing-photo' | 'checking-details' | 'rechecking-details'
 
 export class StudentNumberMismatchError extends Error {
   constructor() {
@@ -61,10 +63,13 @@ function recoverTrailingSubjects(original: TableRead, expanded: TableRead) {
 }
 
 export async function scanRegistrationPhoto(file: File, studentNumber: string | undefined, options: {
-  fullForm?: boolean; signal?: AbortSignal
+  fullForm?: boolean; signal?: AbortSignal; onStage?: (stage: ScanStage) => void
 } = {}) {
   const currentYear = new Date().getFullYear()
   let confirmedNumber: Field | undefined
+  let startedRecognition = false
+  options.signal?.throwIfAborted()
+  options.onStage?.('preparing-photo')
 
   function verifyNumber(number: Field | undefined) {
     if (!studentNumber || confirmedNumber || !number) return
@@ -77,7 +82,9 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     const { image, pageWidth, pageHeight, x, y, scaleX, scaleY } = await prepareImage(file, { ...rules.image, area, horizontal, top, upscale })
     try {
       options.signal?.throwIfAborted()
-      const lines = await recognize(image)
+      const onStage = startedRecognition ? undefined : options.onStage
+      startedRecognition = true
+      const lines = await recognize(image, { signal: options.signal, onStage })
       options.signal?.throwIfAborted()
       return {
         pageWidth, pageHeight,
@@ -102,9 +109,14 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     if (identity) verifyNumber(readStudentNumber(identity.lines, identity.pageWidth, currentYear))
   }
 
-  const first = parseReading(await recognizeArea(options.fullForm ? 1 : rules.image.defaultArea))
+  const firstReading = await recognizeArea(options.fullForm ? 1 : rules.image.defaultArea)
+  options.onStage?.('checking-details')
+  const first = parseReading(firstReading)
   async function tryScanArea(area: number, horizontal?: readonly [number, number]) {
+    options.signal?.throwIfAborted()
+    options.onStage?.('rechecking-details')
     const reading = await recognizeArea(area, horizontal).catch(() => undefined)
+    options.signal?.throwIfAborted()
     if (reading) return parseReading(reading)
   }
 
@@ -155,7 +167,10 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     const top = Math.max(0, Math.min(...columns.map(column => column.top))) / pageHeight
     const bottom = Math.min(pageHeight, Math.max(...columns.map(column => column.bottom))) / pageHeight
     if (left >= right || top >= bottom) return
+    options.signal?.throwIfAborted()
+    options.onStage?.('rechecking-details')
     const reading = await recognizeArea(bottom, [left, right], top, upscale).catch(() => undefined)
+    options.signal?.throwIfAborted()
     if (reading) for (const column of columns) column.apply(reading.lines, true)
   }
 

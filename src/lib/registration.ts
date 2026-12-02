@@ -119,6 +119,15 @@ function registrationResponse(token: string, action?: Record<string, unknown>, s
     return fetch('/api/registration', { method: action ? 'POST' : 'GET', headers: { Authorization: `Bearer ${token}`, ...(action ? { 'Content-Type': 'application/json' } : {}) }, body: action ? JSON.stringify(action) : undefined, signal: signal ? AbortSignal.any([signal, timeout]) : timeout, cache: 'no-store' });
 }
 
+export class RegistrationRequestError extends Error {
+    readonly status: number;
+
+    constructor(status: number, message: string) {
+        super(message);
+        this.status = status;
+    }
+}
+
 export async function registrationRequest<T>(token: string, action?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     const response = await registrationResponse(token, action, signal);
     let result: T & {
@@ -135,7 +144,7 @@ export async function registrationRequest<T>(token: string, action?: Record<stri
         throw new Error('The registration service could not be reached. Please try again.');
     }
     if (!response.ok)
-        throw new Error(result.error || 'The request could not be completed. Please try again.');
+        throw new RegistrationRequestError(response.status, typeof result.error === 'string' && result.error || 'The request could not be completed. Please try again.');
     return result;
 }
 

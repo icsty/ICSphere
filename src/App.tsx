@@ -10,6 +10,7 @@ import { StudentScreen } from './pages/StudentScreens'
 import { ApplicantLayout } from './components/ApplicantLayout'
 import { ThemeSelect } from './components/ThemeSelect'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
+import type { RegistrationReceipt } from './pages/RegistrationSubmission'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
@@ -18,6 +19,8 @@ const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(modu
 function App() {
   const auth = useAuth()
   const [route, setRoute] = useState(() => readRoute(window.location.pathname))
+  const [submissionReceipt, setSubmissionReceipt] = useState<{ userId: string; receipt: RegistrationReceipt } | null>(null)
+  const userId = auth.session?.user.id
   const skipRegistrationLookup = import.meta.env.DEV && (route === '/preview/profile' || route === '/preview/dashboard')
   const registration = useRegistrationAccount(auth, !skipRegistrationLookup)
   const previousSession = useRef(false)
@@ -26,13 +29,18 @@ function App() {
   const approved = !registration.error && account?.role === 'STUDENT' && application?.status === 'approved'
   const administrator = !registration.error && account?.role === 'ADMIN'
   const screen = resolveScreen(route, import.meta.env.DEV, Boolean(auth.session), approved, administrator)
-  const checkingAccount = Boolean(auth.session && registration.loading && !account && !screen.preview)
+  const applicantScreen = screen.path === '/onboarding' || screen.path === '/verification'
+  const checkingAccount = Boolean(auth.session && registration.loading && !account && !screen.preview && !applicantScreen)
   const profileLoadError = screen.path === '/profile' && !screen.preview && Boolean(auth.session && registration.error)
 
   useEffect(() => { window.dispatchEvent(new Event('icsphere:ready')) }, [])
 
   useEffect(() => {
-    function onPopState() { setRoute(readRoute(window.location.pathname)) }
+    function onPopState() {
+      const path = readRoute(window.location.pathname)
+      if (path !== '/verification') setSubmissionReceipt(null)
+      setRoute(path)
+    }
     function onLinkClick(event: MouseEvent) {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
       const link = event.target instanceof Element ? event.target.closest('a') : null
@@ -107,9 +115,16 @@ function App() {
 
   if (screen.path === '/admin/registrations') return <ApplicantLayout auth={auth} path={screen.path} preview={false}><Suspense fallback={<p role="status">Loading application review…</p>}><RegistrationReview auth={auth}/></Suspense></ApplicantLayout>
 
-  if (screen.path === '/onboarding' || screen.path === '/verification') {
+  if (applicantScreen) {
     return <ApplicantLayout auth={auth} path={screen.path} preview={screen.preview}>
-      {screen.path === '/onboarding' ? <Onboarding key={auth.session?.user.id || 'preview'} auth={auth} preview={screen.preview} registration={screen.preview ? undefined : registration} /> : <Verification auth={auth} preview={screen.preview} registration={screen.preview ? undefined : registration} />}
+      {screen.path === '/onboarding' ? <Onboarding key={userId || 'preview'} auth={auth} preview={screen.preview}
+        registration={screen.preview ? undefined : registration} onConfirmed={receipt => {
+          if (!userId) return
+          setSubmissionReceipt({ userId, receipt })
+          registration.refresh()
+          navigate('/verification', true)
+        }} /> : <Verification auth={auth} preview={screen.preview} registration={screen.preview ? undefined : registration}
+        receipt={!screen.preview && submissionReceipt?.userId === userId ? submissionReceipt?.receipt : undefined} />}
     </ApplicantLayout>
   }
 

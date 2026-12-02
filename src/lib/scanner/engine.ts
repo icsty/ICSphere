@@ -4,6 +4,7 @@ import type { OcrLine } from './registrationForm.ts'
 import { rules } from './registrationFormRules.ts'
 
 type Engine = Awaited<ReturnType<typeof PaddleOCR.create>>
+export type RecognitionStage = 'getting-ocr-ready' | 'reading-text'
 let session: Promise<Engine> | undefined
 
 async function initialize() {
@@ -29,12 +30,17 @@ async function initialize() {
   }
 }
 
-export async function recognize(image: ImageData): Promise<OcrLine[]> {
+export async function recognize(image: ImageData, { signal, onStage }: {
+  signal?: AbortSignal; onStage?: (stage: RecognitionStage) => void
+} = {}): Promise<OcrLine[]> {
+  onStage?.('getting-ocr-ready')
   session ??= initialize().catch(error => {
     session = undefined
     throw error
   })
   const engine = await session
+  signal?.throwIfAborted()
+  onStage?.('reading-text')
   try {
     // Only a local worker receives pixels. No scan result belongs in a network request or log.
     const [result] = await engine.predict(image, {
