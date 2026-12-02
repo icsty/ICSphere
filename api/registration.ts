@@ -7,6 +7,107 @@ export type RegistrationRequest = IncomingMessage & {
 };
 const projectUrl = 'https://crzgazzspwarsbjvtfsl.supabase.co';
 const bucket = 'registration-documents';
+
+type VerifiedMeeting = {
+    day: string;
+    startTime: string;
+    endTime: string;
+    classroom: string | null;
+};
+
+type VerifiedSubject = {
+    code: string;
+    description: string;
+    units: number | null;
+    section: string | null;
+    meetings: VerifiedMeeting[];
+};
+
+const scheduleDays = [
+    'Monday', 'Tuesday', 'Wednesday', 'Thursday',
+    'Friday', 'Saturday', 'Sunday',
+];
+
+function parseVerifiedSchedule(value: unknown): VerifiedSubject[] {
+    if (!Array.isArray(value) || value.length === 0 || value.length > 30) {
+        throw new RequestError(400, 'Add and verify the subjects and class meetings before approval.');
+    }
+
+    return value.map((subject): VerifiedSubject => {
+        if (!subject || typeof subject !== 'object' || Array.isArray(subject)) {
+            throw new RequestError(400, 'Invalid subject schedule.');
+        }
+
+        const item = subject as Record<string, unknown>;
+        const code = typeof item.code === 'string' ? item.code.trim() : '';
+        const description = typeof item.description === 'string' ? item.description.trim() : '';
+        const section = typeof item.section === 'string' ? item.section.trim() : '';
+        const unitsValue = item.units;
+        const units = unitsValue === null || unitsValue === '' || unitsValue === undefined
+            ? null
+            : Number(unitsValue);
+
+        if (!code || code.length > 40 || !description || description.length > 250) {
+            throw new RequestError(400, 'Each subject needs a valid code and description.');
+        }
+
+        if (units !== null && (!Number.isFinite(units) || units < 0 || units > 20)) {
+            throw new RequestError(400, 'Enter valid subject units.');
+        }
+
+        if (section.length > 80) {
+            throw new RequestError(400, 'Enter a valid subject section.');
+        }
+
+        if (!Array.isArray(item.meetings) || item.meetings.length === 0 || item.meetings.length > 14) {
+            throw new RequestError(400, 'Each subject needs at least one verified class meeting.');
+        }
+
+        const meetings = item.meetings.map((meeting): VerifiedMeeting => {
+            if (!meeting || typeof meeting !== 'object' || Array.isArray(meeting)) {
+                throw new RequestError(400, 'Invalid class meeting.');
+            }
+
+            const row = meeting as Record<string, unknown>;
+            const day = typeof row.day === 'string' ? row.day : '';
+            const startTime = typeof row.startTime === 'string' ? row.startTime : '';
+            const endTime = typeof row.endTime === 'string' ? row.endTime : '';
+            const classroom = typeof row.classroom === 'string' ? row.classroom.trim() : '';
+
+            const validTime = (time: string) =>
+                /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+            if (
+                !scheduleDays.includes(day) ||
+                !validTime(startTime) ||
+                !validTime(endTime) ||
+                startTime >= endTime
+            ) {
+                throw new RequestError(400, 'Check the day and start/end time of each class meeting.');
+            }
+
+            if (classroom.length > 100) {
+                throw new RequestError(400, 'Enter a valid classroom.');
+            }
+
+            return {
+                day,
+                startTime,
+                endTime,
+                classroom: classroom && classroom.toUpperCase() !== 'N/A' ? classroom : null,
+            };
+        });
+
+        return {
+            code,
+            description,
+            units,
+            section: section || null,
+            meetings,
+        };
+    });
+}
+
 class RequestError extends Error {
     status: number;
     constructor(status: number, message: string) { super(message); this.status = status; }
@@ -108,20 +209,50 @@ export default async function handler(request: RegistrationRequest, response: Se
             // oxlint-disable-next-line no-control-regex -- Reject hidden control characters in review text.
             if (reason.length > 1000 || /[<>\u0000-\u001f]/u.test(reason) || (input.decision !== 'approved' && reason.length < 5))
                 throw new RequestError(400, 'Provide a clear reason (5–1000 characters) for rejection or deactivation.');
+            
+            let schedule: VerifiedSubject[] = [];
+
             if (input.decision === 'approved') {
-                const application = await database.from('registration_applications').select('document_path').eq('id', input.id).single();
+                schedule = parseVerifiedSchedule(input.schedule);
+
+                const application = await database
+                    .from('registration_applications')
+                    .select('document_path')
+                    .eq('id', input.id)
+                    .single();
+
                 if (application.error)
                     throw new RequestError(404, 'Application not found.');
-                const document = await database.storage.from(bucket).download(application.data.document_path);
+
+                const document = await database.storage
+                    .from(bucket)
+                    .download(application.data.document_path);
+
                 if (document.error || !document.data?.size)
-                    throw new RequestError(503, 'Approval requires an accessible original registration document.');
+                    throw new RequestError(
+                        503,
+                        'Approval requires an accessible original registration document.'
+                    );
             }
-            const result = await database.rpc('registration_review', { p_admin: user.id, p_id: input.id, p_version: input.version, p_decision: input.decision, p_reason: reason || null });
+
+            const result = await database.rpc('registration_review_with_schedule', {
+                p_admin: user.id,
+                p_id: input.id,
+                p_version: input.version,
+                p_decision: input.decision,
+                p_reason: reason || null,
+                p_schedule: schedule,
+            });
+
             if (result.error)
-                throw new RequestError(409, 'The application changed or cannot receive this decision. Reload it before reviewing again.');
+                throw new RequestError(
+                    409,
+                    'The application changed or the verified schedule could not be saved. Reload it before reviewing again.'
+                );
+
             return send(200, { application: result.data });
         }
-        throw new RequestError(400, 'Unknown registration action.');
+        throw new RequestError (400, 'Unknown registration action');
     }
     catch (error) {
         if (error instanceof RequestError)
