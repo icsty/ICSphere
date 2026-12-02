@@ -658,6 +658,18 @@ dialog::backdrop { background: var(--overlay); }
 .registration-original { margin-block: var(--space-6); padding-block: var(--space-4); border-block: 1px solid var(--border); }
 .registration-original summary { cursor: pointer; font-size: var(--text-label); }
 .registration-original pre { max-height: 360px; overflow: auto; font-size: var(--text-caption); padding: var(--space-4); background: var(--surface-muted); }
+.registration-review-comparison { display: grid; gap: var(--space-5); margin-block: var(--space-5); }
+.registration-review-comparison > * { min-inline-size: 0; overflow-wrap: anywhere; }
+.registration-review-photo { max-block-size: 65dvh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.registration-review-photo img { display: block; inline-size: 100%; block-size: auto; }
+.registration-review-photo[data-zoomed] img { inline-size: max(200%, 42rem); max-inline-size: none; }
+@media (min-width: 900px) {
+  .registration-review-comparison:has(> .registration-review-document + div) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .registration-review-document { position: sticky; inset-block-start: var(--space-4); }
+}
 .registration-status { display: inline-block; padding: var(--space-1) var(--space-2); margin-bottom: var(--space-4); border-radius: var(--radius-small); font-size: var(--text-caption); background: var(--surface-muted); }
 .registration-status--pending { color: var(--warning); background: var(--warning-subtle); }
 .registration-status--approved { color: var(--success); background: var(--success-subtle); }

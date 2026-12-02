@@ -1,12 +1,59 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { AuthState } from '../hooks/useAuth';
 import { registrationRequest, validateAcademic, type AcademicDetails, type Application, type AccountStatus, type Subject } from '../lib/registration';
 import { RTU_PROGRAM_CODE } from '../lib/registrationValidation';
+import type { Extracted } from '../lib/scanner/registrationForm';
 
 const emptySubject: Subject = { code: '', description: '', units: '', section: '', schedule: '', classroom: '' };
 const emptyAcademic: AcademicDetails = { schoolYearSemester: '', courseNumber: '', section: '', totalUnits: '', subjects: [emptySubject] };
 const academicFields = { schoolYearSemester: 'School year and semester', courseNumber: 'Course number', section: 'Block or section', totalUnits: 'Total units' } as const;
 const subjectFields = { code: 'Subject code', description: 'Description', units: 'Units', section: 'Section', schedule: 'Schedule', classroom: 'Classroom' } as const;
+
+function ReviewField({ label, value, readings = [], needsReview = false, maxLength, onChange }: {
+    label: string; value: string; readings?: string[]; needsReview?: boolean; maxLength?: number; onChange: (value: string) => void;
+}) {
+    const id = useId();
+    const [editing, setEditing] = useState(false);
+    const canEdit = editing || needsReview || !value;
+    return <div className="scanner-edit-field">
+        <label htmlFor={id}>{label}</label>
+        <input id={id} value={value} readOnly={!canEdit} maxLength={maxLength} aria-describedby={readings.length ? `${id}-ocr` : undefined}
+            onChange={event => { setEditing(true); onChange(event.target.value); }}/>
+        {!canEdit && <button type="button" className="text-button" onClick={() => { setEditing(true); document.getElementById(id)?.focus(); }}>Correct {label.toLowerCase()}</button>}
+        {readings.length > 0 && <details id={`${id}-ocr`} className="scanner-caption"><summary>OCR readings</summary><ul>{readings.map((reading, index) => <li key={index}>{reading}</li>)}</ul></details>}
+    </div>;
+}
+
+function OriginalPhoto({ photo }: { photo: Blob }) {
+    const image = useRef<HTMLImageElement>(null);
+    const [zoomed, setZoomed] = useState(false);
+    useEffect(() => {
+        const element = image.current;
+        if (!element) return;
+        const url = URL.createObjectURL(photo);
+        element.src = url;
+        return () => { element.removeAttribute('src'); URL.revokeObjectURL(url); };
+    }, [photo]);
+    return <aside className="registration-review-document" aria-label="Original form">
+        <button type="button" className="text-button" onClick={() => setZoomed(value => !value)}>{zoomed ? 'Fit form to panel' : 'Zoom in on form'}</button>
+        <div className="registration-review-photo" data-zoomed={zoomed || undefined} role="region" aria-label="Scrollable registration form" tabIndex={0}>
+            <img ref={image} alt="Original submitted registration form" />
+        </div>
+    </aside>;
+}
+
+function subjectReadings(subject: Extracted['subjects'][number] | undefined, key: keyof Subject) {
+    if (!subject) return [];
+    if (key === 'schedule' || key === 'classroom') return subject.meetings.flatMap((meeting, index) => {
+        const raw = key === 'schedule' ? meeting.scheduleReadings.map(reading => reading.rawText) : [meeting.classroom.rawText];
+        const status = key === 'schedule' ? meeting.scheduleStatus : meeting.classroomStatus;
+        const label = status === 'pending' ? 'Schedule pending' : status === 'unassigned' ? 'Classroom unassigned' : status === 'review' ? 'Needs review' : '';
+        const readings = [...new Set(raw)].filter(Boolean);
+        return (readings.length ? readings : ['No readable text']).map(reading => `Meeting ${index + 1} · ${[label, reading].filter(Boolean).join(' · ')}`);
+    });
+    return subject[key].rawText ? [subject[key].rawText] : [];
+}
+
 export default function RegistrationReview({ auth }: {
     auth: AuthState;
 }) {
@@ -19,6 +66,8 @@ export default function RegistrationReview({ auth }: {
     const [corStudentNumber, setCorStudentNumber] = useState('');
     const [corProgramCode, setCorProgramCode] = useState('');
     const [academic, setAcademic] = useState(emptyAcademic);
+    const [photo, setPhoto] = useState<Blob | null>(null);
+    const [extracted, setExtracted] = useState<Extracted | null>(null);
     const [autoFill, setAutoFill] = useState<'loading-photo' | 'reading' | 'filled' | 'unreadable' | null>(null);
     const [autoFillError, setAutoFillError] = useState('');
     const opening = useRef<AbortController | null>(null);
@@ -36,6 +85,8 @@ export default function RegistrationReview({ auth }: {
         setApplications([]);
         setSelected(null);
         setDocumentUrl('');
+        setPhoto(null);
+        setExtracted(null);
         registrationRequest<{
             applications: Application[];
             more: boolean;
@@ -60,6 +111,8 @@ export default function RegistrationReview({ auth }: {
         setCorStudentNumber('');
         setCorProgramCode('');
         setAcademic(emptyAcademic);
+        setPhoto(null);
+        setExtracted(null);
         try {
             const { application, documentUrl } = await registrationRequest<{
                 application: Application;
@@ -72,11 +125,12 @@ export default function RegistrationReview({ auth }: {
             setAutoFill('loading-photo');
             try {
                 const { readReviewPhoto } = await import('../lib/scanner/reviewPhoto');
-                const draft = await readReviewPhoto(token, application, signal, () => setAutoFill('reading'));
+                const draft = await readReviewPhoto(token, application, signal, original => { setPhoto(original); setAutoFill('reading'); });
                 if (signal.aborted) return;
                 setCorStudentNumber(draft.corStudentNumber);
                 setCorProgramCode(draft.corProgramCode);
                 setAcademic({ ...draft.academic, subjects: draft.academic.subjects.length ? draft.academic.subjects : [emptySubject] });
+                setExtracted(draft.extracted);
                 setAutoFill('filled');
             } catch (failure) {
                 if (!signal.aborted) {
@@ -108,6 +162,8 @@ export default function RegistrationReview({ auth }: {
             await registrationRequest(token, { action: 'review', id: selected.id, version: selected.version, decision, reason, ...evidence });
             setSelected(null);
             setDocumentUrl('');
+            setPhoto(null);
+            setExtracted(null);
             setRevision(value => value + 1);
         }
         catch (failure) {
@@ -119,6 +175,8 @@ export default function RegistrationReview({ auth }: {
     }
     const manualPending = Boolean(selected?.manual_submission_id && selected.status === 'pending');
     const scanning = autoFill === 'loading-photo' || autoFill === 'reading';
+    const academicOcr = { schoolYearSemester: extracted?.term, courseNumber: extracted?.courseNumber,
+        section: extracted?.blockSection, totalUnits: extracted?.totalUnits };
     let approvalIssue = '';
     if (manualPending && !scanning) {
         if (corStudentNumber.trim() !== selected?.personal.studentNumber) {
@@ -138,7 +196,9 @@ export default function RegistrationReview({ auth }: {
     <div className="registration-actions"><button className="text-button" disabled={busy || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 50))}>Previous page</button><button className="text-button" disabled={busy || !more} onClick={() => setOffset(value => value + 50)}>Next page</button></div>
     {selected && <section className="registration-panel" aria-labelledby="review-heading"><h2 id="review-heading">{selected.personal.lastName}, {selected.personal.firstName} {selected.personal.middleName} {selected.personal.suffix}</h2><p className="font-mono">{selected.personal.studentNumber}</p><p>Status: {selected.status}</p><a className="secondary-button" href={documentUrl} target="_blank" rel="noopener noreferrer">Open original registration form</a><p className="muted">Document links expire after two minutes. Reopen this application to refresh the link.</p>
       {manualPending && scanning && <p role="status">{autoFill === 'loading-photo' ? 'Loading the saved registration photo…' : 'Reading the photo. The review fields will appear when the scan finishes.'}</p>}
-      {manualPending && !scanning && <>
+      {manualPending && <div className="registration-review-comparison">
+        {photo && <OriginalPhoto photo={photo} />}
+        {!scanning && <div>
         {autoFill === 'unreadable' && <div className="registration-feedback">
           <p role="status">{autoFillError}</p>
           <button type="button" className="secondary-button" disabled={busy} onClick={() => void open(selected.id)}>Retry auto-fill</button>
@@ -148,23 +208,40 @@ export default function RegistrationReview({ auth }: {
         <legend>Verify and record the COR details</legend>
         <p className="muted">Approval requires the printed student number to match the account and the program code to match {RTU_PROGRAM_CODE}.</p>
         <div className="registration-name-grid">
-          <label>Student number on the COR<input value={corStudentNumber} maxLength={11} onChange={event => setCorStudentNumber(event.target.value)}/></label>
-          <label>Program code on the COR<input value={corProgramCode} maxLength={40} onChange={event => setCorProgramCode(event.target.value)}/></label>
-          {(Object.keys(academicFields) as (keyof typeof academicFields)[]).map(key => <label key={key}>{academicFields[key]}<input value={academic[key]} onChange={event => setAcademic({ ...academic, [key]: event.target.value })}/></label>)}
+          <ReviewField label="Student number on the COR" value={corStudentNumber} maxLength={11} onChange={setCorStudentNumber}
+            readings={extracted?.studentNumber?.rawText ? [extracted.studentNumber.rawText] : []}/>
+          <ReviewField label="Program code on the COR" value={corProgramCode} maxLength={40} onChange={setCorProgramCode}
+            readings={extracted?.program?.rawText ? [extracted.program.rawText] : []}/>
+          {(Object.keys(academicFields) as (keyof typeof academicFields)[]).map(key => <ReviewField key={key} label={academicFields[key]} value={academic[key]}
+            readings={academicOcr[key]?.rawText ? [academicOcr[key].rawText] : []}
+            onChange={value => setAcademic(previous => ({ ...previous, [key]: value }))}/>)}
         </div>
-        {academic.subjects.map((subject, index) => <fieldset key={index} className="registration-name-grid">
-          <legend>Subject {index + 1}</legend>
-          {(Object.keys(subjectFields) as (keyof Subject)[]).map(key => <label key={key}>{subjectFields[key]}<input value={subject[key]} onChange={event => {
-            const value = event.target.value;
-            setAcademic(previous => ({ ...previous, subjects: previous.subjects.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: value } : row) }));
-          }}/></label>)}
-        </fieldset>)}
+        {academic.subjects.map((subject, index) => {
+          const source = extracted?.subjects[index];
+          const hasMultiple = (source?.meetings.length ?? 0) > 1;
+          return <fieldset key={index} className="registration-name-grid">
+            <legend>{subject.code || `Subject ${index + 1}`}</legend>
+            {hasMultiple && <p className="scanner-caption col-span-full">Keep schedule and classroom entries in the printed order, separated by semicolons.</p>}
+            {(Object.keys(subjectFields) as (keyof Subject)[]).map(key => {
+              const needsReview = key === 'schedule' || key === 'classroom' ? source?.meetings.some(meeting => meeting.review.includes(key)) : false;
+              return <ReviewField key={key} label={subjectFields[key]} value={subject[key]} needsReview={needsReview}
+                readings={subjectReadings(source, key)} onChange={value => {
+                  setAcademic(previous => ({ ...previous, subjects: previous.subjects.map((row, rowIndex) => rowIndex === index ? { ...row, [key]: value } : row) }));
+                }}/>;
+            })}
+          </fieldset>;
+        })}
         <div className="registration-actions">
           <button type="button" className="secondary-button" disabled={academic.subjects.length === 40} onClick={() => setAcademic(previous => ({ ...previous, subjects: [...previous.subjects, emptySubject] }))}>Add subject</button>
-          <button type="button" className="text-button" disabled={academic.subjects.length === 1} onClick={() => setAcademic(previous => ({ ...previous, subjects: previous.subjects.slice(0, -1) }))}>Remove last subject</button>
+          <button type="button" className="text-button" disabled={academic.subjects.length === 1} onClick={() => {
+            const count = academic.subjects.length - 1;
+            setAcademic(previous => ({ ...previous, subjects: previous.subjects.slice(0, count) }));
+            setExtracted(previous => previous && { ...previous, subjects: previous.subjects.slice(0, count) });
+          }}>Remove last subject</button>
         </div>
         </fieldset>
-      </>}
+        </div>}
+      </div>}
       {selected.academic.subjects?.length > 0 && <><h3>Academic details</h3><p>{selected.academic.schoolYearSemester} · {selected.academic.section} · {selected.academic.totalUnits} units</p><div className="table-scroll"><table><thead><tr><th>Subject</th><th>Units</th><th>Section</th><th>Schedule</th><th>Classroom</th></tr></thead><tbody>{selected.academic.subjects.map((subject, index) => <tr key={index}><th scope="row">{subject.code}<br />{subject.description}</th><td>{subject.units}</td><td>{subject.section}</td><td>{subject.schedule}</td><td>{subject.classroom}</td></tr>)}</tbody></table></div></>}
       {Object.keys(selected.original).length > 0 && <details className="registration-original"><summary>{selected.manual_submission_id ? 'Recorded COR verification' : 'Original submitted document data'}</summary><pre>{JSON.stringify(selected.original, null, 2)}</pre></details>}
       {(selected.status === 'pending' || selected.status === 'approved') && <>

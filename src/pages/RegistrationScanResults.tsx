@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { formatStudentName, reviewMeetingSchedule, type Field, type ScanResult, type Subject } from '../lib/scanner/registrationForm'
+import { classroomState, formatStudentName, reviewMeetingSchedule, type Field, type ScanResult, type Subject } from '../lib/scanner/registrationForm'
 import { rules } from '../lib/scanner/registrationFormRules'
 import RegistrationSubmission, { type RegistrationSubmissionProps } from './RegistrationSubmission'
 
@@ -68,19 +68,28 @@ export function ViewForm({ file, disabled }: { file: File; disabled?: boolean })
   </>
 }
 
-function EditField({ label, value, needsReview, hint, onChange }: { label: string; value: string; needsReview?: boolean; hint?: string; onChange: (value: string) => void }) {
+function EditField({ label, value, needsReview, hint, rawText, onChange }: {
+  label: string; value: string; needsReview?: boolean; hint?: string; rawText?: string; onChange: (value: string) => void
+}) {
   const id = useId()
-  return <label className="scanner-edit-field">
-    <span id={`${id}-label`}>{label}</span>
-    <input value={value} aria-labelledby={`${id}-label`} aria-invalid={needsReview || undefined}
-      aria-describedby={hint ? `${id}-hint` : undefined} onChange={event => onChange(event.target.value)} />
-    {hint && <span id={`${id}-hint`} className="scanner-review-note">{hint}</span>}
-  </label>
+  const [correcting, setCorrecting] = useState(Boolean(needsReview || !value))
+  return <div className="scanner-edit-field">
+    <label htmlFor={id}>{label}</label>
+    <input id={id} value={value} readOnly={!correcting} aria-invalid={needsReview || undefined}
+      aria-describedby={hint || rawText ? `${id}-hint` : undefined} onChange={event => onChange(event.target.value)} />
+    {!correcting && <button type="button" className="text-button" onClick={() => { setCorrecting(true); document.getElementById(id)?.focus() }}>Correct {label.toLowerCase()}</button>}
+    {(hint || rawText) && <div id={`${id}-hint`}>
+      {hint && <p className="scanner-review-note">{hint}</p>}
+      {rawText && <p className="scanner-caption">OCR reading <span className="font-mono">{rawText}</span></p>}
+    </div>}
+  </div>
 }
 
 function edited(field: Field | undefined, value: string): Field {
-  return { value, confidence: field?.confidence ?? 0 }
+  return { value, rawText: field?.rawText ?? '', confidence: field?.confidence ?? 0 }
 }
+
+const rawSchedule = (meeting: Subject['meetings'][number]) => [...new Set(meeting.scheduleReadings.map(reading => reading.rawText))].join(' / ')
 
 function SubjectRow({ subject, original, blockSection, editing, onChange }: {
   subject: EditableSubject; original: Subject; blockSection?: string; editing: boolean; onChange: (next: EditableSubject) => void;
@@ -95,22 +104,25 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
     <fieldset className="scanner-edit-grid">
       <legend>{original.code.value}</legend>
       {subjectKeys.map(key => <EditField key={key} label={subjectFields[key]} value={subject[key].value}
-        needsReview={key !== 'code' && review.includes(key)} hint={key === 'units' && !validUnits ? 'Enter 1.00, 2.00, 3.00, 4.00, or 5.00.' : undefined}
+        needsReview={review.includes(key)} hint={key === 'units' && !validUnits ? 'Enter 1.00, 2.00, 3.00, 4.00, or 5.00.' : undefined}
+        rawText={subject[key].rawText !== subject[key].value ? subject[key].rawText : undefined}
         onChange={value => onChange({ ...subject, [key]: edited(subject[key], value) })} />)}
     </fieldset>
     {subject.meetings.map((meeting, index) => {
       const scanned = original.meetings[index]
-      const schedule = reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm)
+      const schedule = reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm, scanned.scheduleStatus === 'review')
       const updateMeeting = (next: EditableMeeting) => onChange({
         ...subject, meetings: subject.meetings.map((item, position) => position === index ? next : item),
       })
       return <fieldset key={index} className="scanner-edit-grid">
         <legend>Meeting {index + 1}</legend>
         <EditField label="Schedule" value={meeting.schedule.value} needsReview={schedule.needsReview}
-          hint={schedule.valid ? undefined : 'The scanner could not read this schedule. Compare it with the photo if you want to correct it here.'}
+          rawText={rawSchedule(scanned)}
+          hint={schedule.needsReview ? 'Compare the schedule with the photo. Enter N/A if it is pending.' : undefined}
           onChange={value => updateMeeting({ ...meeting, schedule: edited(meeting.schedule, value), confirmedAgainstForm: false })} />
         <EditField label="Classroom" value={meeting.classroom.value}
           needsReview={meeting.review.includes('classroom') && meeting.classroom.value === scanned.classroom.value}
+          rawText={scanned.classroom.rawText !== meeting.classroom.value ? scanned.classroom.rawText : undefined}
           onChange={value => updateMeeting({ ...meeting, classroom: edited(meeting.classroom, value) })} />
         {schedule.needsConfirmation && <label className="scanner-edit-confirmation">
           <input type="checkbox" checked={Boolean(meeting.confirmedAgainstForm)}
@@ -125,21 +137,25 @@ function SubjectRow({ subject, original, blockSection, editing, onChange }: {
     <div className="scanner-subject-info">
       {subject.code.value.trim() && <span className="scanner-subject-code font-mono">{subject.code.value.trim()}</span>}
       {subject.description.value.trim() && <h4>{subject.description.value.trim()}</h4>}
-      {availableSection && availableSection !== blockSection && <p>Section <span className="font-mono">{availableSection}</span></p>}
+      {availableSection && (availableSection !== blockSection || review.includes('section')) && <p>
+        {review.includes('section') ? 'Section OCR candidate' : 'Section'} <span className="font-mono">{availableSection}</span>
+      </p>}
       {review.length > 0 && <p className="scanner-review-note">Check {review.map(key => subjectFields[key].toLowerCase()).join(', ')} against the form.</p>}
     </div>
     {validUnits && <p className="scanner-subject-units">{units} {units === '1.00' ? 'unit' : 'units'}</p>}
     <ul className="scanner-meetings" aria-label={`Meetings for ${subject.code.value.trim() || original.code.value}`}>
       {subject.meetings.map((meeting, index) => {
-        const { schedule, unscheduled, valid, needsReview } = reviewMeetingSchedule(meeting.schedule.value, original.meetings[index].schedule.value, meeting.confirmedAgainstForm)
+        const scanned = original.meetings[index]
+        const { schedule, unscheduled, needsReview } = reviewMeetingSchedule(meeting.schedule.value, scanned.schedule.value, meeting.confirmedAgainstForm, scanned.scheduleStatus === 'review')
         const room = meeting.classroom.value.trim()
-        const checkRoom = meeting.review.includes('classroom') && meeting.classroom.value === original.meetings[index].classroom.value
+        const roomState = room === scanned.classroom.value ? scanned.classroomStatus : classroomState(room)
         return <li key={index} className="scanner-meeting">
-          {schedule ? <><span aria-hidden="true">{schedule.formatted}</span><span className="sr-only">{schedule.day} {schedule.time}</span></>
-            : unscheduled && <span>Unscheduled</span>}
-          {needsReview && <span className="scanner-review-note">{valid ? 'Check the edited schedule against the form.' : 'Schedule unreadable.'}</span>}
-          {room && !rules.patterns.unscheduled.test(room) && <span className="scanner-room">{room}</span>}
-          {checkRoom && <span className="scanner-review-note">Check classroom against the form.</span>}
+          {needsReview ? <span className="scanner-review-note">{scanned.scheduleIssue === 'conflicting' ? 'Schedule readings disagree.' : 'Schedule needs review.'}</span>
+            : schedule ? <><span aria-hidden="true">{schedule.formatted}</span><span className="sr-only">{schedule.day} {schedule.time}</span></>
+            : unscheduled && <span>Schedule pending</span>}
+          {roomState === 'assigned' && <span className="scanner-room">{room}</span>}
+          {roomState === 'unassigned' && <span className="scanner-room">Classroom unassigned</span>}
+          {roomState === 'review' && <span className="scanner-review-note">Check classroom against the form.</span>}
         </li>
       })}
     </ul>
@@ -164,7 +180,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
   const reviewTerm = !check('term')?.passed && details.schoolYear?.value === result.extracted.schoolYear?.value && details.semester?.value === result.extracted.semester?.value
   const reviewTotal = !check('printed-units')?.passed && details.totalUnits?.value === result.extracted.totalUnits?.value
   const unreadableSchedules = details.subjects.some(subject => subject.meetings.some(meeting =>
-    meeting.review.includes('schedule') && !reviewMeetingSchedule(meeting.schedule.value, '').valid))
+    meeting.scheduleStatus === 'review' && !meeting.confirmedAgainstForm))
   const warnings = [
     (!check('university')?.passed || !check('form')?.passed || !check('program')?.passed) && 'Use a clear photo of your RTU BSIT registration form.',
     !number && numberStatus,
@@ -175,7 +191,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     check('units')?.passed === false && 'The scanned subject units differ from the printed total. Compare both with the form.',
     !details.subjects.length && 'The subject list could not be read. Include the full table in your photo.',
     details.subjects.length > 0 && result.unassignedRows > 0 && 'Some rows could not be assigned to a subject. Compare the subject list with the form.',
-    unreadableSchedules && 'Some schedules are still unreadable. Scan a clearer photo to try them all again.',
+    unreadableSchedules && 'Some schedules need review. Compare the OCR readings with your form.',
   ].filter(Boolean)
   const needsReview = !result.isValid || result.failureReasons.length > 0 || warnings.length > 0
 
@@ -196,7 +212,8 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     </header>
 
     <div className="scanner-results-body" role="region" aria-label="Scanned details and subjects" tabIndex={0}>
-      {editing && <EditField label="Full name" value={details.studentName?.value ?? ''} needsReview={reviewName} onChange={value => setDetails(previous => ({ ...previous, studentName: edited(previous.studentName, value) }))} />}
+      {editing && <EditField label="Full name" value={details.studentName?.value ?? ''} needsReview={reviewName} rawText={details.studentName?.rawText}
+        onChange={value => setDetails(previous => ({ ...previous, studentName: edited(previous.studentName, value) }))} />}
       {(number || editing || summaryKeys.some(key => details[key]?.value)) && <dl className="scanner-summary">
         {number && <div className="scanner-number"><dt>Student number</dt><dd className="font-mono">{number}</dd>
           {numberStatus && <dd className={identity?.passed ? 'scanner-match' : 'scanner-review-note'}>{numberStatus}</dd>}
@@ -206,9 +223,10 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
           const needsReview = key === 'totalUnits' ? reviewTotal : (key === 'schoolYear' || key === 'semester') && reviewTerm
           if (!editing && !value.trim()) return null
           return <div key={key}>
-            <dt>{summaryFields[key]}</dt>
+            <dt className={editing ? 'sr-only' : undefined}>{summaryFields[key]}</dt>
             <dd className={key === 'blockSection' ? 'font-mono' : undefined}>{editing
-              ? <input aria-label={summaryFields[key]} aria-invalid={needsReview || undefined} value={value} onChange={event => setDetails(previous => ({ ...previous, [key]: edited(previous[key], event.target.value) }))} />
+              ? <EditField label={summaryFields[key]} needsReview={needsReview} value={value} rawText={details[key]?.rawText}
+                onChange={value => setDetails(previous => ({ ...previous, [key]: edited(previous[key], value) }))} />
               : key === 'semester' ? semesterNames[value.trim().toUpperCase()] ?? value.trim() : value.trim()}</dd>
           </div>
         })}

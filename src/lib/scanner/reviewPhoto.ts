@@ -15,24 +15,25 @@ export function reviewDraftFromScan({ extracted, checks }: ScanResult) {
     section: extracted.blockSection?.value ?? '',
     totalUnits: passed('printed-units') ? extracted.totalUnits?.value ?? '' : '',
     subjects: extracted.subjects.map(subject => ({
-      code: subject.code.value,
-      description: subject.description.value,
+      code: subject.review.includes('code') ? '' : subject.code.value,
+      description: subject.review.includes('description') ? '' : subject.description.value,
       units: subject.review.includes('units') ? '' : subject.units.value,
       section: subject.review.includes('section') ? '' : subject.section.value,
       // Retain the order of continuation meetings without counting a subject's units twice.
-      schedule: joinMeetings(subject.meetings.map(meeting => meeting.review.includes('schedule') ? '' : meeting.unscheduled ? 'N/A' : meeting.schedule.value)),
-      classroom: joinMeetings(subject.meetings.map(meeting => meeting.review.includes('classroom') ? '' : meeting.classroom.value)),
+      schedule: joinMeetings(subject.meetings.map(meeting => meeting.scheduleStatus === 'review' ? '' : meeting.schedule.value)),
+      classroom: joinMeetings(subject.meetings.map(meeting => meeting.classroomStatus === 'review' ? '' : meeting.classroom.value)),
     })),
   }
   return {
     academic,
     corStudentNumber: passed('identity') ? extracted.studentNumber?.value ?? '' : '',
     corProgramCode: passed('program') ? RTU_PROGRAM_CODE : '',
+    extracted,
   }
 }
 
 export async function readReviewPhoto(token: string, application: { id: string; version: number; personal: { studentNumber: string } },
-  signal: AbortSignal, onScan: () => void) {
+  signal: AbortSignal, onScan: (photo: Blob) => void) {
   const response = await fetch('/api/registration', {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, cache: 'no-store',
     body: JSON.stringify({ action: 'read-original', id: application.id, version: application.version }),
@@ -45,7 +46,7 @@ export async function readReviewPhoto(token: string, application: { id: string; 
   const photo = await response.blob()
   if (!/^image\/(jpeg|png)$/i.test(photo.type)) throw new Error('Auto-fill requires a JPEG or PNG registration photo.')
   signal.throwIfAborted()
-  onScan()
+  onScan(photo)
   const scanSignal = AbortSignal.any([signal, AbortSignal.timeout(150000)])
   let abort: () => void = () => undefined
   const interrupted = new Promise<never>((_, reject) => {

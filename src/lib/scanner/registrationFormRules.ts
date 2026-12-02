@@ -20,7 +20,7 @@ export const rules = {
     section: /^[A-Z]{2,5}-\d{2}-\d{2,4}[A-Z]$/,
     subject: /^[A-Z]{2,}[A-Z0-9]*-?[A-Z]*\d+[A-Z]?$/,
     schedule: /^([MTWHFSU](?:[\s/,]*[MTWHFSU])*)\s*(0?[1-9]|1[0-2]):([0-5]\d)\s*([ap])(?:\.?m\.?)?\s*-\s*(0?[1-9]|1[0-2]):([0-5]\d)\s*([ap])(?:\.?m\.?)?$/i,
-    unscheduled: /^(?:N\s*\/?\s*A\s*-?\s*)+$/i,
+    unscheduled: /^N\s*\/?\s*A(?:\s*[-·,;]?\s*N\s*\/?\s*A)*$/i,
     room: /^(?:N\s*\/\s*A|[A-Z][A-Z0-9 -]{0,23})$/i,
   },
   dayLetters: { M: 'Monday', T: 'Tuesday', W: 'Wednesday', H: 'Thursday', F: 'Friday', S: 'Saturday', U: 'Sunday' },
@@ -30,9 +30,6 @@ export const rules = {
   rowTolerance: 0.63,
   metadataRowTolerance: 1.15,
   metadataSplit: 0.56,
-  // Approximate heading positions on the reference form, used to search for a missing column.
-  columnOffsets: [0.08, 0.17, 0.455, 0.5, 0.63, 0.8],
-  columnSearchWidth: 0.08,
   columnTolerance: 0.7,
   maxTableGapRows: 4,
   maxSkew: 0.25,

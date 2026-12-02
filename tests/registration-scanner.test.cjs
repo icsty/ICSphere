@@ -14,7 +14,8 @@ function load(file, overrides = {}) {
   return exported
 }
 
-const { validateForm, fuzzyMatch, editDistance, formatStudentName, parseMeetingSchedule, reviewMeetingSchedule } = load('src/lib/scanner/registrationForm.ts')
+const { validateForm, parseForm, scoreForm, fuzzyMatch, editDistance, corroborateStudentName, formatStudentName, parseMeetingSchedule, reviewMeetingSchedule,
+  requireScheduleAgreement } = load('src/lib/scanner/registrationForm.ts')
 const { rules } = load('src/lib/scanner/registrationFormRules.ts')
 const { reviewDraftFromScan } = load('src/lib/scanner/reviewPhoto.ts', { './scanPhoto.ts': {} })
 
@@ -82,6 +83,19 @@ function referenceFixture(year = 2026) {
   }
   return rows.flatMap(([y, fields]) => fields.map(([x, value]) =>
     box(x, value === '2026-000011' || value === '24.00' ? y + 13 : y, value)))
+}
+
+function pngReferenceFixture(year = 2026) {
+  // Reproduce the PNG's distinct header position and row order with fictitious metadata.
+  const sourceOrder = ['GE-ELEC14', 'ITP310L', 'ITP310', 'ITP311L', 'ITP312', 'GE08', 'ITP313', 'ITP311', 'ITP312L', 'ITP314', 'ITP315']
+  const printedOrder = ['ITP310L', 'ITP310', 'ITP311', 'ITP312L', 'ITP311L', 'ITP315', 'GE-ELEC14', 'ITP314', 'ITP312', 'GE08', 'ITP313']
+  const oldRows = sourceOrder.map((_, index) => index === 0 ? 525 : 560 + index * 32)
+  return referenceFixture(year).map(line => {
+    const y = line.poly[0][1]
+    const index = printedOrder.indexOf(sourceOrder[oldRows.indexOf(y)])
+    const target = index >= 0 ? 292 + 18 * (index + (index > 6 ? 1 : 0)) : y === 558 ? 418 : y >= 1050 ? 578 + (y - 1050) * 0.5 : y * 0.54
+    return { ...line, poly: line.poly.map(([x, pointY]) => [x * 0.55 - 42, target + (pointY - y) * 0.55]) }
+  })
 }
 
 const checkPassed = (result, id) => result.checks.find(check => check.id === id)?.passed
@@ -242,7 +256,9 @@ test('uses a merged Units box only when its suffix is a recognizable neighboring
   assert.equal(result.extracted.subjects[0].review.includes('units'), true)
   assert.equal(result.extracted.subjects[2].units.value, '2.00')
   assert.equal(result.extracted.subjects[2].units.confidence, 0.95)
-  assert.equal(result.extracted.subjects[2].section.value, '')
+  assert.equal(result.extracted.subjects[2].section.value, 'ICS-01-501A')
+  assert.equal(result.extracted.subjects[2].units.rawText, '2.001CS-01-501A.')
+  assert.equal(result.extracted.subjects[2].section.rawText, '2.001CS-01-501A.')
   assert.equal(result.extracted.subjects[3].units.value, '')
   assert.equal(result.extracted.subjects[3].review.includes('units'), true)
 })
@@ -303,11 +319,12 @@ test('synthetic tilted BSINFOTECH form passes, sums units, and stops at financia
   assert.equal(JSON.stringify(result).includes('financial detail'), false)
 })
 
-test('continuation rows attach meeting slots and N/A is unscheduled', () => {
+test('continuation rows attach meeting slots and N/A independently marks a pending schedule and unassigned room', () => {
   const { subjects } = validateForm(fixture(), undefined, 2026).extracted
   assert.equal(subjects[0].meetings.length, 2)
   assert.equal(subjects[0].meetings[1].day, 'Thursday')
-  assert.equal(subjects[1].meetings[0].unscheduled, true)
+  assert.equal(subjects[1].meetings[0].scheduleStatus, 'pending')
+  assert.equal(subjects[1].meetings[0].classroomStatus, 'unassigned')
   assert.equal(subjects[1].units.value, '3.00')
 })
 
@@ -351,6 +368,173 @@ test('meeting display expands RTU day codes and preserves both AM and PM boundar
   assert.equal(parseMeetingSchedule('M/H 07:30 AM - 09:00a.m.')?.day, 'Monday, Thursday')
   assert.equal(parseMeetingSchedule('U 12:00a - 12:00p')?.time, '12:00 AM – 12:00 PM')
   for (const invalid of ['R 8:30a - 9:00a', 'M 8:30 - 9:00a', 'N/A', 'MM 8:30a - 9:00a']) assert.equal(parseMeetingSchedule(invalid), null)
+})
+
+test('both de-identified RTU form layouts preserve subject order, decimals, continuation rows and room states', () => {
+  for (const [lines, width, continuationIndex] of [[pngReferenceFixture(), 901, 6], [referenceFixture(), 1762, 0]]) {
+    const { table } = parseForm(lines, width, 2026)
+    assert.equal(table.subjects.length, 11)
+    assert.equal(table.subjects.reduce((total, row) => total + Number(row.units.value), 0), 24)
+    assert.ok(table.subjects.every(row => row.section.value === 'ICS-01-501A' && row.units.rawText.includes('.')))
+    assert.equal(table.subjects[continuationIndex].code.value, 'GE-ELEC14')
+    const meetings = table.subjects[continuationIndex].meetings
+    assert.deepEqual(Array.from(meetings, meeting => [meeting.day, meeting.classroom.value]), [['Monday', 'E403'], ['Thursday', 'N/A']])
+    assert.equal(meetings[1].classroomStatus, 'unassigned')
+    assert.equal(meetings[1].scheduleStatus, 'timed')
+    const tentative = table.subjects.find(row => row.code.value === 'ITP314').meetings[0]
+    assert.equal(tentative.scheduleStatus, 'pending')
+    assert.equal(tentative.schedule.rawText, 'N/A N/A - N/A')
+    assert.equal(tentative.day, null)
+  }
+})
+
+test('the JPEG false Thursday and actual OCR alternatives remain reviewable without changing the day', () => {
+  const printed = 'M 12:30p - 03:30p'
+  const replace = text => referenceFixture().map(line => line.text === printed ? { ...line, text } : line)
+  for (const alternate of ['HA12:30p-03:30p', printed, 'H12:30a-03:30p']) {
+    const form = parseForm(replace('H12:30p-03:30p'), 1762, 2026)
+    const { table } = form
+    table.scheduleRetry.apply(replace(alternate))
+    table.scheduleRetry.apply(replace('H12:30p-03:30p'), true)
+    requireScheduleAgreement(table)
+    const meeting = table.subjects.find(subject => subject.code.value === 'ITP315').meetings[0]
+    assert.equal(meeting.scheduleStatus, 'review')
+    assert.equal(meeting.scheduleIssue, 'conflicting')
+    assert.equal(meeting.day, null)
+    assert.equal(meeting.schedule.rawText, 'H12:30p-03:30p')
+    assert.ok(meeting.scheduleReadings.some(reading => reading.rawText === alternate))
+    assert.ok(reviewMeetingSchedule(meeting.schedule.value, meeting.schedule.value, false, true).needsConfirmation)
+    const draft = reviewDraftFromScan(scoreForm(form, undefined, 2026))
+    assert.equal(draft.academic.subjects.at(-1).schedule, '')
+    assert.equal(draft.academic.subjects.at(-1).classroom, 'E405')
+    assert.equal(draft.extracted.subjects.at(-1).meetings[0].schedule.rawText, 'H12:30p-03:30p')
+  }
+})
+
+test('garbled pending markers and classroom N/A are preserved as independent evidence', () => {
+  const lines = referenceFixture().map(line => line.text === 'N/A N/A - N/A' ? { ...line, text: 'N/ANIA-NA' }
+    : line.text === 'N/A' && line.poly[0][1] !== 848 ? { ...line, text: 'NA' } : line)
+  const { table } = parseForm(lines, 1762, 2026)
+  requireScheduleAgreement(table)
+  const scheduled = table.subjects[0].meetings[1]
+  assert.equal(scheduled.scheduleIssue, 'uncorroborated')
+  assert.equal(scheduled.classroomStatus, 'unassigned')
+  assert.equal(scheduled.classroom.rawText, 'NA')
+  assert.equal(scheduled.classroom.value, 'N/A')
+  const tentative = table.subjects.find(subject => subject.code.value === 'ITP314').meetings[0]
+  assert.equal(tentative.scheduleStatus, 'review')
+  assert.equal(tentative.schedule.rawText, 'N/ANIA-NA')
+  assert.equal(tentative.classroomStatus, 'unassigned')
+})
+
+test('GE08 Wednesday and ITP313 Saturday corroborate compact OCR punctuation from both PNG passes', () => {
+  const form = pngReferenceFixture()
+  const variants = {
+    'W 01:30p - 04:30p': ['W0130p:04:30p', 'W01.30p0430p'],
+    'S 12:30p - 03:30p': ['S1230ρ-03:30p', 'S1230p-03.30p'],
+  }
+  const read = index => form.map(line => variants[line.text] ? { ...line, text: variants[line.text][index] } : line)
+  const { table } = parseForm(read(0), 901, 2026)
+  requireScheduleAgreement(table)
+  const entry = code => table.subjects.find(subject => subject.code.value === code).meetings[0]
+  assert.equal(entry('GE08').scheduleIssue, 'uncorroborated')
+  table.scheduleRetry.apply(read(1), true)
+  requireScheduleAgreement(table)
+  for (const [code, day, expected, original] of [
+    ['GE08', 'Wednesday', 'W 1:30p - 4:30p', variants['W 01:30p - 04:30p']],
+    ['ITP313', 'Saturday', 'S 12:30p - 3:30p', variants['S 12:30p - 03:30p']],
+  ]) {
+    assert.equal(entry(code).day, day)
+    assert.equal(entry(code).schedule.value, expected)
+    assert.deepEqual(Array.from(entry(code).scheduleReadings, reading => reading.rawText), original)
+  }
+  table.scheduleRetry.apply(form.map(line => line.text === 'W 01:30p - 04:30p' ? { ...line, text: 'H01.30p0430p' } : line), true)
+  requireScheduleAgreement(table)
+  assert.equal(entry('GE08').day, null)
+  assert.equal(entry('GE08').scheduleIssue, 'conflicting')
+})
+
+test('ITP314 needs readable pending evidence and retains the independently unassigned room', () => {
+  const form = pngReferenceFixture()
+  const originalMarker = form.find(line => line.text === 'N/A N/A - N/A')
+  const { table } = parseForm(form.map(line => line === originalMarker ? { ...line, text: 'NANIA.N/A' } : line), 901, 2026)
+  const row = table.subjects.find(subject => subject.code.value === 'ITP314')
+  const meeting = row.meetings[0]
+  const retry = table.cellRetries.get(row).find(item => item.field === 'schedule')
+  requireScheduleAgreement(table)
+  assert.equal(meeting.scheduleStatus, 'review')
+  assert.equal(meeting.classroomStatus, 'unassigned')
+  assert.equal(retry.needed(), true)
+  retry.apply([{ ...originalMarker, text: 'N∕A · NA - N/A', score: rules.minOcrConfidence - 0.01 }])
+  requireScheduleAgreement(table)
+  assert.equal(meeting.scheduleStatus, 'review')
+  retry.apply([{ ...originalMarker, text: 'NAN/AN/A' }])
+  requireScheduleAgreement(table)
+  assert.equal(meeting.scheduleStatus, 'pending')
+  assert.equal(meeting.schedule.value, 'N/A')
+  assert.equal(meeting.day, null)
+  assert.equal(meeting.scheduleReadings[0].rawText, 'NANIA.N/A')
+  assert.equal(meeting.classroomStatus, 'unassigned')
+  assert.equal(retry.needed(), false)
+})
+
+test('description retries use subject row geometry and keep damaged or worse readings out of accepted fields', () => {
+  const form = pngReferenceFixture()
+  const lab = form.find(line => line.text === 'Synthetic subject 4')
+  const architecture = form.find(line => line.text === 'Synthetic subject 5')
+  const { table } = parseForm(form.filter(line => line !== lab && line !== architecture), 901, 2026)
+  const subjects = ['ITP311L', 'ITP312'].map(code => table.subjects.find(subject => subject.code.value === code))
+  const [labRetry, architectureRetry] = subjects.map(subject => table.cellRetries.get(subject).find(item => item.field === 'description'))
+  assert.ok(labRetry.top < lab.poly[0][1] && labRetry.bottom > lab.poly[0][1])
+  assert.ok(architectureRetry.top > labRetry.top)
+  labRetry.apply([architecture])
+  assert.equal(subjects[0].description.rawText, '')
+  labRetry.apply([{ ...lab, text: 'Fundamentals of Database Systenns Laboraton' }])
+  labRetry.apply([{ ...lab, text: 'Fundamentalsof Database Systernis Laboratory' }])
+  assert.equal(subjects[0].description.value, '')
+  assert.ok(subjects[0].review.includes('description'))
+  assert.match(subjects[0].description.rawText, /Laboraton/)
+  assert.match(subjects[0].description.rawText, /Systernis/)
+  architectureRetry.apply([{ ...architecture, text: 'Systems Integration and Architecture' }])
+  architectureRetry.apply([{ ...architecture, text: 'Systems Integrationand Architecture', score: 0.9 }])
+  assert.equal(subjects[1].description.value, 'Systems Integration and Architecture')
+  assert.equal(architectureRetry.needed(), false)
+  architectureRetry.apply([{ ...architecture, text: 'Integrated subjects', score: 0.2 }])
+  assert.equal(subjects[1].description.value, 'Systems Integration and Architecture')
+})
+
+test('clipped sections require a supported rereading in their own cell', () => {
+  const form = pngReferenceFixture()
+  const subjectBox = form.find(line => line.text === 'ITP314')
+  const section = form.find(line => line.text === 'ICS-01-501A' && line.poly[0][1] === subjectBox.poly[0][1])
+  const { table } = parseForm(form.map(line => line === section ? { ...line, text: 'CS-01-501A' } : line), 901, 2026)
+  const subject = table.subjects.find(row => row.code.value === 'ITP314')
+  const retry = table.cellRetries.get(subject).find(item => item.field === 'section')
+  assert.equal(retry.needed(), true)
+  retry.apply([{ ...section, text: 'CS-01-501A' }])
+  retry.apply([{ ...section, text: 'ABC-01-501A' }])
+  retry.apply([{ ...section, score: 0.4 }])
+  assert.equal(subject.section.value, 'CS-01-501A')
+  assert.equal(retry.needed(), true)
+  retry.apply([section])
+  assert.equal(subject.section.value, 'ICS-01-501A')
+  assert.match(subject.section.rawText, /CS-01-501A/)
+  assert.match(subject.section.rawText, /ABC-01-501A/)
+  assert.equal(retry.needed(), false)
+})
+
+test('a corroborating name crop can add word boundaries while preserving already readable punctuation', () => {
+  const field = (value, confidence = 0.95) => ({ value, rawText: value, confidence })
+  const name = field('SAMPLE, ROBINLEE')
+  const recovered = corroborateStudentName(name, field('SAMPLE:ROBIN LEE'))
+  assert.equal(recovered.value, 'SAMPLE, ROBIN LEE')
+  assert.equal(recovered.rawText, 'SAMPLE, ROBINLEE\nSAMPLE:ROBIN LEE')
+  assert.equal(corroborateStudentName(name, field('SAMPLE, ROBYN LEE')).value, name.value)
+  assert.equal(corroborateStudentName(name, field('SAMPLE ROBIN LEE', 0.4)).value, name.value)
+  assert.equal(corroborateStudentName(recovered, name).value, recovered.value)
+  assert.equal(corroborateStudentName(field('SAMPLE, ROBIN'), field('SAMPLE ROBIN')).value, 'SAMPLE, ROBIN')
+  const { nameRetry } = parseForm(pngReferenceFixture().map(line => line.text === 'SAMPLE, ROBIN LEE' ? { ...line, text: name.value } : line), 901, 2026)
+  assert.ok(nameRetry)
 })
 
 test('schedule edits compare full weekday names and AM/PM times with the scanned reading', () => {
@@ -453,8 +637,9 @@ test('reference geometry recovers split and off-baseline metadata, 11 subjects, 
   assert.equal(extracted.subjects[0].meetings.length, 2)
   assert.equal(extracted.subjects[0].meetings[0].classroom.value, 'E403')
   assert.equal(extracted.subjects[0].meetings[1].classroom.value, 'N/A')
-  assert.equal(extracted.subjects[0].meetings[1].unscheduled, false)
-  assert.equal(extracted.subjects[9].meetings[0].unscheduled, true)
+  assert.equal(extracted.subjects[0].meetings[1].scheduleStatus, 'timed')
+  assert.equal(extracted.subjects[0].meetings[1].classroomStatus, 'unassigned')
+  assert.equal(extracted.subjects[9].meetings[0].scheduleStatus, 'pending')
   assert.ok(extracted.subjects.every(subject => subject.code.value !== 'TEST120'))
 })
 
@@ -492,7 +677,7 @@ test('recovers one missing heading with repeated cell evidence and flags unreada
   const lines = referenceFixture().filter(line => line.text !== 'Unit(s)' && line.text !== 'M 07:30a - 09:00a')
   const result = validateForm(lines, undefined, 2026)
   assert.equal(result.extracted.subjects.length, 11)
-  assert.equal(result.extracted.subjects[0].meetings[0].unscheduled, false)
+  assert.equal(result.extracted.subjects[0].meetings[0].scheduleStatus, 'review')
   assert.ok(result.extracted.subjects[0].meetings[0].review.includes('schedule'))
   assert.equal(checkPassed(result, 'subjects'), false)
   assert.equal(checkPassed(result, 'units'), true)
@@ -534,6 +719,7 @@ test('metadata and full-table retries keep usable readings from the first pass',
     lines.map(line => ({
       ...line, text: line.text.replace('SAMPLE, ROBIN LEE', 'OTHER, STUDENT').replace('M 07:30a', 'M07:30a'),
     })),
+    lines.filter(line => line.poly[0][0] === 1110),
   ]
   const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
     './image.ts': {
@@ -550,7 +736,7 @@ test('metadata and full-table retries keep usable readings from the first pass',
   assert.equal(result.extracted.studentNumber.value, '2026-000011')
   assert.equal(result.extracted.studentName.value, 'SAMPLE, ROBIN LEE')
   assert.equal(result.extracted.subjects.length, 11)
-  assert.equal(crops.length, 4)
+  assert.equal(crops.length, 5)
   assert.equal(crops[0].area, rules.image.identityArea)
   assert.equal(crops[1].area, rules.image.defaultArea)
   assert.equal(crops[2].area, rules.image.metadataArea)
@@ -606,7 +792,7 @@ test('expands an otherwise valid scan to catch a last meeting below the first cr
   const cropped = form.filter(line => line.poly[0][1] < 1050)
   const schedule = { ...shiftReading(form.find(line => line.text === 'H 07:30a - 09:00a'), 0, 344), text: 'F 10:00a - 01:00p' }
   const room = { ...shiftReading(form.find(line => line.text === 'N/A'), 0, 344), text: 'E407' }
-  const readings = [form, cropped, [...form, schedule, room]]
+  const readings = [form, cropped, [...form, schedule, room], [...form.filter(line => line.poly[0][0] === 1110), schedule]]
   const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
     './image.ts': { async prepareImage() { return { image: { data: new Uint8Array(4) }, pageWidth: 1762, pageHeight: 2047, x: 0, y: 0, scaleX: 1, scaleY: 1 } } },
     './engine.ts': { async recognize() { return readings.shift() } },
@@ -617,7 +803,7 @@ test('expands an otherwise valid scan to catch a last meeting below the first cr
   assert.equal(result.extracted.subjects.at(-1).meetings[1].day, 'Friday')
 })
 
-test('admin review reads a complete table from one full-page pass and rejects a printed identity mismatch', async () => {
+test('admin review corroborates full-page schedules and rejects a printed identity mismatch', async () => {
   const lines = referenceFixture(new Date().getFullYear())
   const areas = []
   const { scanRegistrationPhoto } = load('src/lib/scanner/scanPhoto.ts', {
@@ -630,7 +816,9 @@ test('admin review reads a complete table from one full-page pass and rejects a 
   const result = await scanRegistrationPhoto({}, '2026-000011', { fullForm: true })
   assert.equal(result.isValid, true)
   assert.equal(result.extracted.subjects.length, 11)
-  assert.deepEqual(areas, [1])
+  assert.equal(areas[0], 1)
+  assert.equal(areas.length, 2)
+  assert.ok(areas[1] < 1)
   await assert.rejects(scanRegistrationPhoto({}, '2026-000012', { fullForm: true }), {
     message: /does not match the institutional email/,
   })
@@ -648,10 +836,11 @@ test('recovers trailing subjects without replacing readable rows from the first 
     './engine.ts': { async recognize() { return readings.shift() } },
   })
   const result = await scanRegistrationPhoto({}, '2026-000011')
-  assert.equal(result.isValid, true, JSON.stringify(result.checks))
+  assert.equal(result.isValid, false)
   assert.equal(result.extracted.subjects.length, 11)
   assert.equal(result.extracted.subjects[0].description.value, 'Synthetic subject 1')
   assert.equal(result.extracted.subjects.at(-1).meetings[0].schedule.value, 'M 12:30p - 3:30p')
+  assert.equal(result.extracted.subjects.at(-1).meetings[0].scheduleIssue, 'uncorroborated')
 })
 
 test('Units retries recover the three affected rows only from new, complete OCR readings', async () => {
@@ -707,7 +896,7 @@ test('Units retries recover the three affected rows only from new, complete OCR 
     },
   })
   const result = await scanRegistrationPhoto({}, '2026-000011')
-  assert.deepEqual(crops.map(crop => Boolean(crop.horizontal)), [true, false, false, true])
+  assert.deepEqual(crops.map(crop => Boolean(crop.horizontal)), [true, false, false, true, true])
   assert.ok(crops[3].top > 0 && crops[3].area < rules.image.defaultArea)
   for (const [code, value, confidence] of [
     ['GE-ELEC14', '3.00', 0.93], ['ITP311L', '1.00', 0.89], ['ITP315', '3.00', 0.91], ['ITP310', '2.00', 0.95],
@@ -725,7 +914,7 @@ test('Units retries recover the three affected rows only from new, complete OCR 
   assert.equal(find(result, 'ITP312').review.includes('units'), true)
 })
 
-test('automatically recovers several schedules and a continuation in one focused photo pass', async () => {
+test('keeps focused schedule evidence and requires corroboration before accepting a meeting', async () => {
   const form = referenceFixture(new Date().getFullYear())
   const scheduleLine = y => form.find(line => line.poly[0][0] === 1110 && line.poly[0][1] === y)
   const first = form.flatMap(line => {
@@ -747,7 +936,7 @@ test('automatically recovers several schedules and a continuation in one focused
     { ...scheduleLine(656), score: 0.57 },
     shiftReading(scheduleLine(656), 310, 0), // Outside the Schedule column.
     { ...shiftReading(scheduleLine(656), 0, -16), text: 'W 10:30a - 12:00p' }, // Between rows.
-    { ...scheduleLine(688), text: 'U 12:30p - 3:30p' }, // Keep the readable first pass.
+    { ...scheduleLine(688), text: 'U 12:30p - 3:30p' }, // Disagrees with the day and time of the first pass.
     { ...scheduleLine(880), text: 'M 1230p - 330p' },
   ]
   const readings = [form, first, wider, focused]
@@ -774,11 +963,12 @@ test('automatically recovers several schedules and a continuation in one focused
   const subjects = result.extracted.subjects
   assert.equal(subjects[0].description.value, 'Synthetic subject 1')
   assert.deepEqual(Array.from(subjects[0].meetings, meeting => meeting.schedule.value), ['M 7:30a - 9:00a', 'H 7:30a - 9:00a'])
-  assert.equal(subjects[0].meetings[1].day, 'Thursday')
+  assert.equal(subjects[0].meetings[1].scheduleIssue, 'uncorroborated')
   assert.equal(subjects[1].meetings[0].schedule.value, 'S 9:30a - 12:30p')
-  assert.equal(subjects[2].meetings[0].unscheduled, true)
+  assert.equal(subjects[2].meetings[0].scheduleStatus, 'pending')
   assert.ok(subjects[3].meetings[0].review.includes('schedule'))
   assert.equal(subjects[4].meetings[0].schedule.value, 'M 3:30p - 5:30p')
+  assert.equal(subjects[4].meetings[0].scheduleIssue, 'conflicting')
   const recovered = subjects.at(-1).meetings[0]
   assert.equal(recovered.schedule.value, 'M 12:30p - 3:30p')
   assert.equal(recovered.review.includes('schedule'), false)

@@ -1,9 +1,14 @@
 import { rules } from './registrationFormRules.ts'
 
 export type OcrLine = { text: string; score: number; poly: readonly (readonly number[])[] }
-export type Field = { value: string; confidence: number }
-type Meeting = { schedule: Field; classroom: Field; day: string | null; unscheduled: boolean; review: ('schedule' | 'classroom')[] }
-export type Subject = { code: Field; description: Field; units: Field; section: Field; meetings: Meeting[]; review: ('description' | 'units' | 'section')[] }
+export type Field = { rawText: string; value: string; confidence: number }
+type Meeting = {
+  schedule: Field; scheduleReadings: Field[]; classroom: Field; day: string | null
+  scheduleStatus: 'timed' | 'pending' | 'review'; classroomStatus: 'assigned' | 'unassigned' | 'review'
+  scheduleIssue: 'conflicting' | 'uncorroborated' | 'unreadable' | null
+  review: ('schedule' | 'classroom')[]
+}
+export type Subject = { code: Field; description: Field; units: Field; section: Field; meetings: Meeting[]; review: ('code' | 'description' | 'units' | 'section')[] }
 type Label = keyof typeof rules.labels
 type Metadata = Partial<Record<Label, Field>>
 export type Extracted = Metadata & { schoolYear?: Field; semester?: Field; subjects: Subject[] }
@@ -71,7 +76,7 @@ function groupRows(lines: OcrLine[], knownSlope?: number) {
   const boxes = polygons.map(({ text, score, poly }) => {
     const top = mean([poly[0][1], poly[1][1]])
     const bottom = mean([poly[2][1], poly[3][1]])
-    return { value: text.trim(), confidence: Math.max(0, Math.min(1, score || 0)),
+    return { rawText: text, value: text.trim(), confidence: Math.max(0, Math.min(1, score || 0)),
       x: Math.min(...poly.map(point => point[0])), right: Math.max(...poly.map(point => point[0])),
       y: (top + bottom) / 2 - slope * mean(poly.map(point => point[0])), height: Math.max(1, bottom - top) }
   })
@@ -90,7 +95,39 @@ function clusterRows(boxes: Box[], height: number) {
 }
 
 function join(boxes: Field[]): Field {
-  return { value: boxes.map(box => box.value).join(' ').trim(), confidence: mean(boxes.map(box => box.confidence)) }
+  return {
+    rawText: boxes.map(box => box.rawText).join(' '), value: boxes.map(box => box.value).join(' ').trim(),
+    confidence: mean(boxes.map(box => box.confidence)),
+  }
+}
+
+export function retainReading(field: Field | undefined, next: Field, selected = next): Field {
+  return { ...selected, rawText: [...new Set([field?.rawText, next.rawText].filter(Boolean))].join('\n') }
+}
+
+const nameLetters = (value: string) => [...value.normalize('NFC').matchAll(/\p{L}\p{M}*/gu)]
+
+export function corroborateStudentName(original: Field, reading: Field): Field {
+  const comma = original.value.indexOf(',')
+  const givenNames = original.value.slice(comma + 1)
+  const sameLetters = (value: string) => nameLetters(value).map(match => match[0].toLowerCase()).join('')
+  if (comma < 0 || reading.confidence < rules.minOcrConfidence || /\s/.test(givenNames.trim())
+    || sameLetters(original.value) !== sameLetters(reading.value)) return retainReading(original, reading, original)
+
+  const surnameLength = nameLetters(original.value.slice(0, comma)).length
+  const letterPositions = nameLetters(givenNames)
+  const breaks = new Set<number>()
+  const reread = reading.value.normalize('NFC')
+  for (const gap of reread.matchAll(/\s+/g)) {
+    const before = reread.slice(0, gap.index)
+    const after = reread.slice(gap.index + gap[0].length)
+    if (!/[\p{L}\p{M}]$/u.test(before) || !/^\p{L}/u.test(after)) continue
+    const position = nameLetters(before).length - surnameLength
+    if (position > 0 && position < letterPositions.length) breaks.add(letterPositions[position].index)
+  }
+  let value = givenNames.normalize('NFC')
+  for (const position of [...breaks].sort((a, b) => b - a)) value = value.slice(0, position) + ' ' + value.slice(position)
+  return retainReading(original, reading, { ...original, value: original.value.slice(0, comma + 1) + value })
 }
 
 function normalizeMetadata(key: Label, value: string) {
@@ -112,7 +149,7 @@ function programMatches(value: string) {
 function fieldMatches(key: Label, value: string, currentYear: number) {
   switch (key) {
     case 'program': return programMatches(value)
-    case 'gender': return Boolean(value)
+    case 'gender': return /^(?:Female|Male)$/i.test(value)
     case 'totalUnits': return rules.patterns.units.test(value)
     case 'blockSection': return rules.patterns.section.test(value)
     case 'term': {
@@ -135,7 +172,7 @@ function metadataAnchors(boxes: Box[], keys: Label[], height: number) {
       const text = join(source)
       const match = prefix(text.value, rules.labels[key])
       if (!match) return []
-      const remainder = { value: text.value.slice(match.index), confidence: parts[index].confidence }
+      const remainder = { rawText: text.rawText, value: text.value.slice(match.index), confidence: parts[index].confidence }
       return [{ key, source, remainder, error: match.error, y: mean(source.map(part => part.y)), right: Math.max(...source.map(part => part.right)) }]
     }))
     const best = matches.sort((a, b) => a.error - b.error || a.source.length - b.source.length)[0]
@@ -168,7 +205,9 @@ function findLabels(boxes: Box[], height: number, split: number, currentYear: nu
       const parts = [anchor.remainder, ...(assigned.get(anchor) ?? [])].filter(part => part.value)
       const start = parts.findIndex(part => !separator.test(part.value))
       if (start < 0) return []
-      const field = join(parts.slice(start))
+      const candidates = parts.slice(start)
+      const genderValues = anchor.key === 'gender' ? candidates.filter(part => fieldMatches('gender', part.value.replace(/^[\s:;=|]+/, ''), currentYear)) : []
+      const field = join(genderValues.length === 1 ? genderValues : candidates)
       // OCR can attach the printed separator to the value in its own box.
       field.value = normalizeMetadata(anchor.key, field.value.replace(/^[\s:;=|]+/, ''))
       return [{ key: anchor.key, field, error: anchor.error, formatted: fieldMatches(anchor.key, field.value, currentYear) }]
@@ -183,11 +222,11 @@ function findLabels(boxes: Box[], height: number, split: number, currentYear: nu
       })
       if (terms.length === 1) {
         const { box, value } = terms[0]
-        if (!fieldMatches('term', metadata.term?.value ?? '', currentYear)) metadata.term = { value, confidence: box.confidence }
+        if (!fieldMatches('term', metadata.term?.value ?? '', currentYear)) metadata.term = { rawText: box.rawText, value, confidence: box.confidence }
         const totals = values.filter(candidate => candidate.y > box.y && candidate.y - box.y <= height * 2.7
           && /^\d{1,2}\.\d{1,2}$/.test(candidate.value))
         if (!fieldMatches('totalUnits', metadata.totalUnits?.value ?? '', currentYear) && totals.length === 1) {
-          metadata.totalUnits = { value: totals[0].value, confidence: totals[0].confidence }
+          metadata.totalUnits = join(totals)
         }
       }
     } else {
@@ -197,11 +236,11 @@ function findLabels(boxes: Box[], height: number, split: number, currentYear: nu
       const names = values.filter(box => number && gender && Math.abs(box.x - number.x) <= height
         && box.y > number.y && box.y < gender.y && fieldMatches('studentName', box.value, currentYear))
       if (!fieldMatches('studentName', metadata.studentName?.value ?? '', currentYear) && names.length === 1) {
-        metadata.studentName = { value: names[0].value, confidence: names[0].confidence }
+        metadata.studentName = join(names)
       }
       const programs = block.filter(box => clean(box.value.split(/[:\s]/)[0]) === rules.program)
       if (!fieldMatches('program', metadata.program?.value ?? '', currentYear) && programs.length === 1) {
-        metadata.program = { value: programs[0].value, confidence: programs[0].confidence }
+        metadata.program = join(programs)
       }
     }
   }
@@ -261,7 +300,7 @@ function normalizeSubjectUnits(value: string) {
   return decimalPoint >= 0 && decimalPoint === reading.lastIndexOf('.') ? reading.replace(/\s/g, '') : reading
 }
 
-function unitsFromMergedCell(box: Box, sectionX: number, height: number, knownSections: Set<string>): Box | undefined {
+function splitUnitsAndSection(box: Box, sectionX: number, height: number, knownSections: Set<string>) {
   if (box.x >= sectionX || box.right <= sectionX + height * rules.columnTolerance) return
   const text = box.value.normalize('NFKC')
   const match = /^([0-9OILSB]{1,2}\s*[.,]\s*[0-9OILSB]\s*[0-9OILSB])\s*[|:;]?\s*(\S.*)$/i.exec(text)
@@ -269,22 +308,16 @@ function unitsFromMergedCell(box: Box, sectionX: number, height: number, knownSe
   const [, reading, neighbor] = match
   const section = sectionCode(neighbor)
   if (!rules.patterns.section.test(section) || (/^\d/.test(neighbor) && !knownSections.has(section))) return
-  // Preserve the box score and use only the part with the independently identifiable Units text.
   const right = Math.min(sectionX, box.x + (box.right - box.x) * reading.length / text.length)
-  return { ...box, right, value: reading }
+  return { units: { ...box, right, value: reading }, section: { ...box, x: sectionX, value: neighbor } }
 }
 
 function inferredColumn(rows: Box[][], headings: (Box | undefined)[], missing: number, height: number, width: number) {
-  const offsets = rules.columnOffsets
   const lower = headings[missing - 1]
   const upper = headings[missing + 1]
   const neighbor = lower ?? upper
   if (!neighbor) return
-  const fraction = lower && upper ? (offsets[missing] - offsets[missing - 1]) / (offsets[missing + 1] - offsets[missing - 1]) : 0
-  const x = lower && upper ? lower.x + (upper.x - lower.x) * fraction
-    : lower ? lower.x + width * (offsets[missing] - offsets[missing - 1])
-      : neighbor.x - width * (offsets[missing + 1] - offsets[missing])
-  const y = lower && upper ? lower.y + (upper.y - lower.y) * fraction : neighbor.y
+  const y = lower && upper ? (lower.y + upper.y) / 2 : neighbor.y
   const baseline = headings[0]?.y ?? y
   const matches = [
     (value: string) => rules.patterns.subject.test(subjectCode(value)),
@@ -297,12 +330,13 @@ function inferredColumn(rows: Box[][], headings: (Box | undefined)[], missing: n
   ][missing]
   const end = rows.findIndex(footerRow)
   const cells = (end < 0 ? rows : rows.slice(0, end)).flat()
-  const codes = cells.filter(box => box.x < width * 0.25 && rules.patterns.subject.test(subjectCode(box.value)))
+  const codes = cells.filter(box => !/\s/.test(box.value) && box.x < (headings[1]?.x ?? headings[2]?.x ?? width) - height * 0.5
+    && rules.patterns.subject.test(subjectCode(box.value)))
   const evidence = new Set<Box>()
   const rowTolerance = missing === unitsColumn ? subjectUnitRowTolerance : 0.7
   for (const code of codes) {
-    const candidates = cells.filter(box => box.x > (lower?.x ?? -1) + height * 0.5 && box.x < (upper?.x ?? width) - height * 0.5
-      && Math.abs(box.x - x) <= width * rules.columnSearchWidth && Math.abs(box.y - code.y - (y - baseline)) <= height * rowTolerance && matches(box.value))
+    const candidates = cells.filter(box => (missing === 0 || box !== code) && box.x > (lower?.x ?? -height) + height * 0.5 && box.x < (upper?.x ?? width) - height * 0.5
+      && Math.abs(box.y - code.y - (y - baseline)) <= height * rowTolerance && matches(box.value))
     if (candidates.length === 1) evidence.add(candidates[0])
   }
   const position = median([...evidence].map(box => box.x))
@@ -362,17 +396,23 @@ export function parseMeetingSchedule(value: string) {
 }
 
 function isUnscheduled(value: string) {
-  return rules.patterns.unscheduled.test(value.trim()) || /^unscheduled$/i.test(value.trim())
+  return rules.patterns.unscheduled.test(dashes(value.normalize('NFKC')).replace(/[⁄∕]/g, '/')) || /^(?:unscheduled|schedule pending)$/i.test(value.trim())
 }
 
-export function reviewMeetingSchedule(value: string, scannedValue: string, confirmedAgainstForm = false) {
+export function classroomState(value: string): Meeting['classroomStatus'] {
+  const room = value.normalize('NFKC').trim()
+  if (/^N\s*\/?\s*A$/i.test(room)) return 'unassigned'
+  return !/^N\s*[I1|]\s*A$/i.test(room) && rules.patterns.room.test(room) ? 'assigned' : 'review'
+}
+
+export function reviewMeetingSchedule(value: string, scannedValue: string, confirmedAgainstForm = false, scanNeedsReview = false) {
   const schedule = parseMeetingSchedule(value)
   const unscheduled = isUnscheduled(value)
   const scanned = parseMeetingSchedule(scannedValue)
   const matches = unscheduled ? isUnscheduled(scannedValue) : Boolean(schedule && scanned && schedule.time === scanned.time
     && schedule.days.length === scanned.days.length && schedule.days.every(day => scanned.days.includes(day)))
   const valid = Boolean(schedule || unscheduled)
-  const needsConfirmation = valid && !matches
+  const needsConfirmation = valid && (!matches || scanNeedsReview)
   return { schedule, unscheduled, valid, needsConfirmation, needsReview: !valid || (needsConfirmation && !confirmedAgainstForm) }
 }
 
@@ -397,6 +437,11 @@ function readSubjectUnits(boxes: Box[], height: number, section?: Box) {
   const parts = boxes.filter(box => !section || (box.x < section.x && box.right <= section.x + height * 0.25))
     .sort((a, b) => a.x - b.x)
   const units = join(parts)
+  const confident = parts.filter(box => box.confidence >= rules.minOcrConfidence)
+  // A low-confidence fragment next to a complete printed amount cannot add another digit.
+  if (parts.length > 1 && confident.length === 1 && rules.patterns.subjectUnits.test(normalizeSubjectUnits(confident[0].value))) {
+    return { units: { ...units, value: normalizeSubjectUnits(confident[0].value), confidence: confident[0].confidence }, needsReview: false }
+  }
   const disconnected = parts.some((box, index) => {
     const previous = parts[index - 1]
     return previous && (
@@ -414,20 +459,87 @@ export type TableColumnRetry = {
   apply: (lines: OcrLine[], fromFocusedCrop?: boolean) => void
 }
 
+type RetryBounds = Omit<TableColumnRetry, 'apply'>
+type CellRetry = TableColumnRetry & { field: 'description' | 'section' | 'schedule'; needed: () => boolean }
+type NameRetry = RetryBounds & { read: (lines: OcrLine[]) => Field | undefined }
+
 export type TableRead = {
   found: boolean; reachedFooter: boolean; subjects: Subject[]; unassigned: number; unassignedUnitRows: number
   unitsRetry?: TableColumnRetry; scheduleRetry?: TableColumnRetry
+  cellRetries?: Map<Subject, CellRetry[]>
 }
 
 function readMeeting(schedule: Field, classroom: Field): Meeting {
   const parsed = parseMeetingSchedule(schedule.value)
-  const unscheduled = isUnscheduled(schedule.value)
+  const pending = isUnscheduled(schedule.value)
+  const classroomStatus = classroom.confidence >= rules.minOcrConfidence ? classroomState(classroom.value) : 'review'
   const review: Meeting['review'] = []
-  if (!parsed && !unscheduled) review.push('schedule')
-  if ((!classroom.value && !unscheduled) || (classroom.value && !rules.patterns.room.test(classroom.value))) review.push('classroom')
+  const scheduleStatus = pending ? 'pending' : parsed ? 'timed' : 'review'
+  if (scheduleStatus === 'review') review.push('schedule')
+  if (classroomStatus === 'review') review.push('classroom')
+  const reading = parsed ? { ...schedule, value: parsed.formatted } : pending ? { ...schedule, value: 'N/A' } : schedule
   return {
-    schedule: parsed ? { ...schedule, value: parsed.formatted } : schedule,
-    classroom, day: parsed?.day ?? null, unscheduled, review,
+    schedule: reading, scheduleReadings: schedule.rawText ? [reading] : [],
+    classroom: classroomStatus === 'unassigned' ? { ...classroom, value: 'N/A' } : classroom,
+    day: parsed?.day ?? null, scheduleStatus, classroomStatus, scheduleIssue: scheduleStatus === 'review' ? 'unreadable' : null, review,
+  }
+}
+
+const ocrClock = '(0?[1-9]|1[0-2])\\s*[:.]?\\s*([0-5]\\d)\\s*([apρ])(?:\\.?m\\.?)?'
+const punctuatedSchedule = new RegExp(`^([MTWHFSU](?:[\\s/,]*[MTWHFSU])*)\\s*[.,:]?\\s*${ocrClock}\\s*[-:;]?\\s*${ocrClock}$`, 'i')
+
+function repairSchedulePunctuation(value: string) {
+  const match = punctuatedSchedule.exec(dashes(value.normalize('NFKC')))
+  if (!match) return value
+  // Both complete clock readings delimit the missing punctuation. The day is unchanged.
+  const [, day, startHour, startMinute, startPeriod, endHour, endMinute, endPeriod] = match
+  const meridiem = (period: string) => period.toLowerCase().replace('ρ', 'p')
+  return `${day} ${startHour}:${startMinute}${meridiem(startPeriod)} - ${endHour}:${endMinute}${meridiem(endPeriod)}`
+}
+
+function scheduleMeaning(value: string) {
+  if (isUnscheduled(value)) return 'pending'
+  const parsed = parseMeetingSchedule(value)
+  return parsed ? `${[...parsed.days].sort().join('')} ${parsed.time}` : undefined
+}
+
+function contradictsTimedReading(reading: Field, candidate: Field) {
+  if (reading.confidence < rules.minOcrConfidence) return false
+  const repaired = scheduleMeaning(repairSchedulePunctuation(reading.rawText))
+  if (repaired) return repaired !== scheduleMeaning(candidate.value)
+  const clock = /(?<!\d)(\d{1,2})\s*[:.]?\s*(\d{2})\s*([apρ])?/gi
+  const clocks = [...reading.rawText.matchAll(clock)]
+  if (!clocks.length) return false
+  const prefix = reading.rawText.trim().split(/\d/, 1)[0].replace(/[\s.,:/-]/g, '').toUpperCase().split('').sort().join('')
+  const days = parseMeetingSchedule(candidate.value)?.days.slice().sort().join('')
+  // An extra or ambiguous day glyph is significant even when the times agree.
+  if (prefix && prefix !== days) return true
+  const expected = [...candidate.value.matchAll(clock)]
+  return clocks.some(([, hour, minute, period], index) => !expected.some(([, otherHour, otherMinute, otherPeriod], position) =>
+    (clocks.length === 1 || index === position) && Number(hour) === Number(otherHour) && minute === otherMinute
+    && (!period || period.toLowerCase().replace('ρ', 'p') === otherPeriod)))
+}
+
+export function requireScheduleAgreement(table: TableRead) {
+  for (const { meetings } of table.subjects) for (const meeting of meetings) {
+    const readings = meeting.scheduleReadings
+    const candidates = readings.flatMap(reading => {
+      const parsed = parseMeetingSchedule(repairSchedulePunctuation(reading.value))
+      const value = parsed?.formatted ?? reading.value
+      const meaning = scheduleMeaning(value)
+      return meaning ? [{ reading: { ...reading, value }, meaning }] : []
+    })
+    const acceptable = candidates.filter(({ reading }) => reading.confidence >= rules.minOcrConfidence)
+    const candidate = acceptable[0]
+    const conflict = new Set(candidates.map(({ meaning }) => meaning)).size > 1 || Boolean(candidate && candidate.meaning !== 'pending'
+      && readings.some(reading => !scheduleMeaning(reading.value) && contradictsTimedReading(reading, candidate.reading)))
+    const issue = conflict ? 'conflicting' : !candidate ? 'unreadable' : candidate.meaning !== 'pending' && acceptable.length < 2 ? 'uncorroborated' : null
+    meeting.scheduleIssue = issue
+    if (candidate) meeting.schedule = candidate.reading
+    meeting.scheduleStatus = issue ? 'review' : candidate?.meaning === 'pending' ? 'pending' : 'timed'
+    meeting.day = meeting.scheduleStatus === 'timed' ? parseMeetingSchedule(meeting.schedule.value)?.day ?? null : null
+    meeting.review = meeting.review.filter(key => key !== 'schedule')
+    if (issue) meeting.review.push('schedule')
   }
 }
 
@@ -444,22 +556,42 @@ function createScheduleRetry(
         const y = box.y + slope * (box.x + box.right) / 2
         if (box.x < left || box.right > right || y < top || y > bottom) continue
         const index = nearestTableRow(box.y - scheduleOffset, baselines, height, 0.85)
-        if (index === undefined || !meetings.get(index)?.review.includes('schedule')) continue
+        if (index === undefined || !meetings.has(index)) continue
         const parts = readings.get(index) ?? []
         parts.push(box)
         readings.set(index, parts)
       }
       for (const [index, parts] of readings) {
-        if (parts.some(box => box.confidence < rules.minOcrConfidence)) continue
         const field = join(parts.sort((a, b) => a.x - b.x))
-        // A complete run of clock digits with a printed a/p suffix has an unambiguous colon position.
-        if (restoreColons) field.value = field.value.replace(/(?<![\d:])(\d{1,2})(\d{2})(?=\s*[ap](?:\.?m\.?)?\b)/gi, '$1:$2')
+        field.confidence = Math.min(...parts.map(box => box.confidence))
+        if (restoreColons) field.value = repairSchedulePunctuation(field.value)
         const meeting = meetings.get(index)!
-        const recovered = readMeeting(field, meeting.classroom)
-        if (!recovered.review.includes('schedule')) Object.assign(meeting, recovered)
+        const observed = readMeeting(field, meeting.classroom)
+        if (observed.scheduleReadings.length) meeting.scheduleReadings.push(observed.schedule)
       }
     },
   }
+}
+
+function createCellRetry(
+  field: CellRetry['field'], bounds: RetryBounds, height: number, slope: number,
+  needed: CellRetry['needed'], belongsToCell: (box: Box) => boolean, accept: (reading: Field) => void,
+): CellRetry {
+  return { ...bounds, field, needed, apply(lines) {
+    if (!needed()) return
+    const reading = readRetryCell(lines, bounds, height, slope, belongsToCell)
+    if (reading) accept(reading)
+  } }
+}
+
+function readRetryCell(lines: OcrLine[], bounds: RetryBounds, height: number, slope: number, belongsToCell: (box: Box) => boolean) {
+  const parts = groupRows(lines, slope).boxes.filter(box => box.x >= bounds.left - height * 0.25
+    && box.right <= bounds.right + height * 0.25 && belongsToCell(box)).sort((a, b) => a.x - b.x)
+  if (parts.length) return { ...join(parts), confidence: Math.min(...parts.map(box => box.confidence)) }
+}
+
+function descriptionNeedsReview(field: Field) {
+  return !field.value || field.confidence < rules.minOcrConfidence || /\p{Script=Han}|\p{L}\.\p{L}/u.test(field.value)
 }
 
 function linkUnitFragments(
@@ -503,8 +635,16 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
   const unitBoxes: Box[] = []
   const aligned: Box[] = []
   const cells = (end < 0 ? body : body.slice(0, end)).flat()
-  const knownSections = new Set(cells.filter(box => columnAt(box.x) === unitsColumn + 1)
-    .map(box => sectionCode(box.value)).filter(value => rules.patterns.section.test(value)))
+  const sectionCounts = new Map<string, number>()
+  for (const box of cells) {
+    const value = sectionCode(box.value)
+    if (columnAt(box.x) === unitsColumn + 1 && box.confidence >= rules.minOcrConfidence && rules.patterns.section.test(value)) {
+      sectionCounts.set(value, (sectionCounts.get(value) ?? 0) + 1)
+    }
+  }
+  const knownSections = new Set(sectionCounts.keys())
+  const possiblyClippedSection = (value: string) => (sectionCounts.get(value) ?? 0) < 2 && [...sectionCounts].some(([other, count]) =>
+    value && count >= 2 && other.length === value.length + 1 && other.endsWith(value))
   for (const box of cells) {
     const column = columnAt(box.x)
     const unitToken = isUnitToken(box.value)
@@ -512,8 +652,11 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
       && box.x >= unitHeading.x - height * 1.15 && box.x < nextHeading.x
       && box.right <= nextHeading.x + height * rules.columnTolerance
     if (column === unitsColumn || nearUnits) {
-      const unit = unitToken ? box : unitsFromMergedCell(box, nextHeading.x, height, knownSections)
+      const split = unitToken ? undefined : splitUnitsAndSection(box, nextHeading.x, height, knownSections)
+      const unit = unitToken ? box : split?.units ?? (box.right > nextHeading.x + height * rules.columnTolerance
+        ? { ...box, value: '', right: nextHeading.x } : undefined)
       if (unit) unitBoxes.push({ ...unit, y: unit.y + unitOffset })
+      if (split) aligned.push({ ...split.section, y: split.section.y + baseline - nextHeading.y })
       continue
     }
     const offset = (header.columns[column]?.y ?? baseline) - baseline
@@ -540,16 +683,29 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
     const [code, description, , section, schedule, classroom] = columns.map(join)
     code.value = subjectCode(code.value)
     section.value = sectionCode(section.value)
+    const sectionBoxes = columns[unitsColumn + 1]
+    const sectionEvidence = sectionBoxes.filter(box => box.confidence >= rules.minOcrConfidence)
+    if (sectionBoxes.length > 1 && sectionEvidence.length === 1 && rules.patterns.section.test(sectionCode(sectionEvidence[0].value))) {
+      section.value = sectionCode(sectionEvidence[0].value)
+      section.confidence = sectionEvidence[0].confidence
+    }
+    if (columns[scheduleColumn].length) schedule.confidence = Math.min(...columns[scheduleColumn].map(box => box.confidence))
     classroom.value = classroom.value.replace(/\s*[.·•]$/, '')
     const meeting = readMeeting(schedule, classroom)
+    const followsMeeting = meetingsByRow.has(index - 1) || (unitFragments.at(-1) === index - 1
+      && subjectsByRow.has(index - 2) && !sectionAnchors[index - 2])
     if (rules.patterns.subject.test(code.value)) {
       const review: Subject['review'] = []
-      if (!description.value) review.push('description')
-      if (!rules.patterns.section.test(section.value) || section.confidence < rules.minOcrConfidence) review.push('section')
-      const subject = { code, description, units: { value: '', confidence: 0 }, section, meetings: [meeting], review }
+      if (code.confidence < rules.minOcrConfidence) review.push('code')
+      if (descriptionNeedsReview(description)) review.push('description')
+      if (!rules.patterns.section.test(section.value) || section.confidence < rules.minOcrConfidence || possiblyClippedSection(section.value)) review.push('section')
+      const subject = { code, description, units: join([]), section, meetings: [meeting], review }
       subjects.push(subject)
       subjectsByRow.set(index, subject)
-    } else if (!code.value && !description.value && !section.value && (schedule.value || classroom.value) && subjects.length) {
+    } else if (!code.value && !description.value && !section.value && (schedule.value || classroom.value) && subjects.length
+      && y - lastY <= height * 2.25 && followsMeeting
+      && !unitBoxes.some(box => rules.patterns.subjectUnits.test(normalizeSubjectUnits(box.value))
+        && nearestTableRow(box.y, rowBaselines, height, subjectUnitRowTolerance) === index)) {
       subjects.at(-1)?.meetings.push(meeting)
     } else {
       if (!code.value && !description.value && sectionAnchors[index]) unitFragments.push(index)
@@ -570,11 +726,56 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
   const linkedFragments = unitFragments.filter(index => unitBaselines[index] === undefined).length
   const table: TableRead = { found: true, reachedFooter: end >= 0, subjects, unassigned, unassignedUnitRows: unassigned - linkedFragments }
   const footerY = body[end]?.length ? Math.min(...body[end].map(box => box.y + slope * (box.x + box.right) / 2)) : Infinity
-  const pendingSchedules = [...meetingsByRow].filter(([, meeting]) => meeting.review.includes('schedule'))
-  if (pendingSchedules.length) {
+  function retryCell(field: CellRetry['field'], column: number, row: number, baselines: number[], needed: CellRetry['needed'], accept: (reading: Field) => void) {
+    const heading = header.columns[column]
+    const left = heading.x - height * rules.columnTolerance
+    const right = header.columns[column + 1].x
+    const offset = heading.y - baseline
+    const center = baselines[row] + offset + slope * (left + right) / 2
+    return createCellRetry(field, { left, right, top: center - height * 1.6, bottom: Math.min(center + height * 1.6, footerY) }, height, slope,
+      needed, box => nearestTableRow(box.y - offset, baselines, height, 0.9) === row, accept)
+  }
+
+  const cellRetries = new Map<Subject, CellRetry[]>()
+  table.cellRetries = cellRetries
+  for (const [row, subject] of subjectsByRow) {
+    let descriptionReading: Field | undefined
+    const retries = [
+      retryCell('description', 1, row, rowBaselines, () => !subject.description.value, reading => {
+        const original = subject.description
+        const usable = !descriptionNeedsReview(reading) && /\p{L}{3}/u.test(reading.value)
+        const compare = (value: string) => value.normalize('NFC').replace(/\s/g, '').toUpperCase()
+        if (usable && descriptionReading && compare(reading.value) === compare(descriptionReading.value)) {
+          const selected = descriptionReading.value.split(/\s+/).length >= reading.value.split(/\s+/).length ? descriptionReading : reading
+          subject.description = retainReading(original, reading, selected)
+          subject.review = subject.review.filter(field => field !== 'description')
+        } else {
+          subject.description = retainReading(original, reading, original)
+          if (usable) descriptionReading ??= reading
+        }
+      }),
+      retryCell('section', unitsColumn + 1, row, rowBaselines, () => subject.review.includes('section'), reading => {
+        const original = subject.section
+        const value = sectionCode(reading.value)
+        const valid = rules.patterns.section.test(value) && !possiblyClippedSection(value) && reading.confidence >= rules.minOcrConfidence
+        const extendsClipped = possiblyClippedSection(original.value) && knownSections.has(value) && value.length === original.value.length + 1 && value.endsWith(original.value)
+        const canReplace = valid && (!rules.patterns.section.test(original.value) || value === original.value || extendsClipped)
+        subject.section = retainReading(original, reading, canReplace ? { ...reading, value } : original)
+        if (canReplace) subject.review = subject.review.filter(field => field !== 'section')
+      }),
+    ]
+    cellRetries.set(subject, retries)
+  }
+  for (const [row, meeting] of meetingsByRow) {
+    const subject = subjects.find(item => item.meetings.includes(meeting))!
+    cellRetries.get(subject)?.push(retryCell('schedule', scheduleColumn, row, scheduleBaselines,
+      () => meeting.scheduleIssue === 'unreadable' && (!meeting.scheduleReadings.length || meeting.scheduleReadings.some(reading => /^\s*N/i.test(reading.rawText))),
+      reading => { meeting.scheduleReadings.push(readMeeting(reading, meeting.classroom).schedule) }))
+  }
+  if (meetingsByRow.size) {
     const left = scheduleHeading.x - height * rules.columnTolerance
     const right = header.columns[scheduleColumn + 1].x
-    const centers = pendingSchedules.map(([index]) => scheduleBaselines[index] + scheduleOffset + slope * (left + right) / 2)
+    const centers = [...meetingsByRow.keys()].map(index => scheduleBaselines[index] + scheduleOffset + slope * (left + right) / 2)
     const top = Math.min(...centers) - height * 1.5
     const bottom = Math.min(Math.max(...centers) + height * 1.5, footerY)
     if (right > left && bottom > top) {
@@ -608,7 +809,7 @@ function readTable(rows: Box[][], header: TableHeader, height: number, slope: nu
         const { units, needsReview } = readSubjectUnits(readings[index], height, sectionAnchors[index])
         if (needsReview) continue
         if (rules.patterns.subjectUnits.test(subject.units.value) && subject.units.value !== units.value) continue
-        subject.units = units
+        subject.units = { ...units, rawText: [subject.units.rawText, units.rawText].filter(Boolean).join('\n') }
         subject.review = subject.review.filter(field => field !== 'units')
       }
     },
@@ -620,6 +821,19 @@ type ParsedForm = {
   metadata: Metadata
   headers: boolean[]
   table: TableRead
+  nameRetry?: NameRetry
+}
+
+function locateNameRetry(boxes: Box[], name: Field | undefined, height: number, slope: number): NameRetry | undefined {
+  if (!name || !rules.patterns.studentName.test(name.value) || /\s/.test(name.value.split(',')[1].trim())) return
+  const matches = boxes.filter(box => box.rawText === name.rawText)
+  if (matches.length !== 1) return
+  const box = matches[0]
+  const left = box.x - height * 0.75
+  const right = box.right + height * 3
+  const center = box.y + slope * (left + right) / 2
+  const bounds = { left, right, top: center - height * 1.25, bottom: center + height }
+  return { ...bounds, read: lines => readRetryCell(lines, bounds, height, slope, candidate => Math.abs(candidate.y - box.y) <= height * 0.8) }
 }
 
 export function readStudentNumber(lines: OcrLine[], pageWidth: number, currentYear: number) {
@@ -637,7 +851,8 @@ export function parseForm(lines: OcrLine[], imageWidth?: number, currentYear = n
     || (row.some(box => box.x < width * 0.25 && rules.patterns.subject.test(subjectCode(box.value)))
       && row.some(box => rules.patterns.section.test(sectionCode(box.value)))))
   const metadataRows = boundary < 0 ? rows : rows.slice(0, boundary)
-  const { metadata, firstLabelY } = findLabels(metadataRows.flat(), height, width * rules.metadataSplit, currentYear)
+  const metadataBoxes = metadataRows.flat()
+  const { metadata, firstLabelY } = findLabels(metadataBoxes, height, width * rules.metadataSplit, currentYear)
   checkStudentNumber?.(readableField('studentNumber', metadata.studentNumber, currentYear) ? metadata.studentNumber : undefined)
   const headerRows = metadataRows.filter(row => row.every(box => box.y < firstLabelY))
   const headers = rules.headers.map(anchor => headerRows.some(row => row.some((_, index) =>
@@ -645,6 +860,7 @@ export function parseForm(lines: OcrLine[], imageWidth?: number, currentYear = n
   return {
     metadata,
     headers,
+    nameRetry: locateNameRetry(metadataBoxes, metadata.studentName, height, slope),
     table: table ? readTable(rows, table, height, slope) : { found: false, reachedFooter: false, subjects: [], unassigned: 0, unassignedUnitRows: 0 },
   }
 }
@@ -664,8 +880,8 @@ export function scoreForm({ metadata, headers, table }: ParsedForm, expectedNumb
   const valid = (key: Label) => readableField(key, metadata[key], currentYear)
   const termParts = rules.patterns.term.exec(metadata.term?.value ?? '')
   if (termParts && metadata.term) {
-    extracted.schoolYear = { value: termParts[1], confidence: metadata.term.confidence }
-    extracted.semester = { value: termParts[2], confidence: metadata.term.confidence }
+    extracted.schoolYear = { ...metadata.term, value: termParts[1] }
+    extracted.semester = { ...metadata.term, value: termParts[2] }
   }
   const program = valid('program')
   const term = valid('term')
@@ -685,7 +901,7 @@ export function scoreForm({ metadata, headers, table }: ParsedForm, expectedNumb
   if (!valid('blockSection')) {
     delete extracted.blockSection
     if (sectionMatch && !table.unassigned && sections.every(section => section.value === sections[0].value)) {
-      extracted.blockSection = { value: sections[0].value, confidence: Math.min(...sections.map(section => section.confidence)) }
+      extracted.blockSection = { ...sections[0], confidence: Math.min(...sections.map(section => section.confidence)) }
     }
   }
   const fields = [...labels.flatMap(key => extracted[key] ?? []), ...extracted.subjects.flatMap(subject =>
@@ -694,7 +910,7 @@ export function scoreForm({ metadata, headers, table }: ParsedForm, expectedNumb
   const criticalConfidence = Math.min(extracted.studentNumber?.confidence ?? 0, extracted.program?.confidence ?? 0)
   const confident = Math.min(ocrConfidence, criticalConfidence) >= rules.minOcrConfidence
   const completeRows = hasSubjects && !table.unassigned && extracted.subjects.every(subject =>
-    !subject.review.includes('description') && !subject.review.includes('section') && subject.meetings.every(meeting => !meeting.review.length))
+    !subject.review.includes('code') && !subject.review.includes('description') && !subject.review.includes('section') && subject.meetings.every(meeting => !meeting.review.length))
   const weights = rules.weights
   const confidence = (weights.headers * mean(headers.map(Number)) + weights.labels * labels.filter(key => extracted[key]).length / labels.length +
     weights.table * Number(table.found) + weights.program * Number(program) + weights.formats * mean(formats.map(Number)) +

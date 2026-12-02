@@ -1,6 +1,7 @@
 import { recognize, type RecognitionStage } from './engine.ts'
 import { ImageQualityError, prepareImage } from './image.ts'
-import { metadataFieldsNeedingRetry, parseForm, readStudentNumber, scoreForm, type Field, type ScanResult, type Subject, type TableColumnRetry, type TableRead } from './registrationForm.ts'
+import { corroborateStudentName, metadataFieldsNeedingRetry, parseForm, readStudentNumber, requireScheduleAgreement, retainReading, scoreForm,
+  type Field, type ScanResult, type Subject, type TableColumnRetry, type TableRead } from './registrationForm.ts'
 import { rules } from './registrationFormRules.ts'
 
 const compact = (value: string) => value.toUpperCase().replace(/\s+/g, '')
@@ -56,10 +57,36 @@ function recoverTrailingSubjects(original: TableRead, expanded: TableRead) {
   if (codes.size !== expanded.subjects.length || trailing.some(subject => subject.code.confidence < rules.minOcrConfidence)) return
 
   original.subjects.push(...trailing)
+  for (const subject of trailing) {
+    const retries = expanded.cellRetries?.get(subject)
+    if (retries) original.cellRetries?.set(subject, retries)
+  }
   original.reachedFooter = true
   original.unassigned = Math.max(original.unassigned, expanded.unassigned)
   original.unassignedUnitRows = Math.max(original.unassignedUnitRows, expanded.unassignedUnitRows)
   return true
+}
+
+function recoverTableFields(original: TableRead, expanded: TableRead) {
+  const codes = expanded.subjects.map(subject => subject.code.value)
+  if (new Set(codes).size !== codes.length) return
+  let last = -1
+  const matches = original.subjects.map(subject => {
+    const index = codes.indexOf(subject.code.value, last + 1)
+    if (index >= 0) last = index
+    return index
+  })
+  if (matches.some(index => index < 0)) return
+  for (const [index, subject] of original.subjects.entries()) {
+    const candidate = expanded.subjects[matches[index]]
+    for (const key of subject.review.filter(field => !candidate.review.includes(field))) {
+      if (key === 'units' && rules.patterns.subjectUnits.test(subject.units.value) && subject.units.value !== candidate.units.value) continue
+      if (key === 'section' && rules.patterns.section.test(subject.section.value) && subject.section.value !== candidate.section.value
+        && !(candidate.section.value.length === subject.section.value.length + 1 && candidate.section.value.endsWith(subject.section.value))) continue
+      subject[key] = retainReading(subject[key], candidate[key])
+      subject.review = subject.review.filter(field => field !== key)
+    }
+  }
 }
 
 export async function scanRegistrationPhoto(file: File, studentNumber: string | undefined, options: {
@@ -77,9 +104,9 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     confirmedNumber = number
   }
 
-  async function recognizeArea(area: number, horizontal?: readonly [number, number], top?: number, upscale?: number) {
+  async function recognizeArea(area: number, horizontal?: readonly [number, number], top?: number, upscale?: number, backgroundRemoval = rules.image.backgroundRemoval) {
     options.signal?.throwIfAborted()
-    const { image, pageWidth, pageHeight, x, y, scaleX, scaleY } = await prepareImage(file, { ...rules.image, area, horizontal, top, upscale })
+    const { image, pageWidth, pageHeight, x, y, scaleX, scaleY } = await prepareImage(file, { ...rules.image, area, horizontal, top, upscale, backgroundRemoval })
     try {
       options.signal?.throwIfAborted()
       const onStage = startedRecognition ? undefined : options.onStage
@@ -98,7 +125,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
 
   function parseReading(reading: Awaited<ReturnType<typeof recognizeArea>>) {
     const parsed = parseForm(reading.lines, reading.pageWidth, currentYear, verifyNumber)
-    if (confirmedNumber) parsed.metadata.studentNumber = confirmedNumber
+    if (confirmedNumber) parsed.metadata.studentNumber = retainReading(parsed.metadata.studentNumber, confirmedNumber)
     return { ...reading, ...parsed }
   }
 
@@ -125,7 +152,8 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     for (const key of metadataFieldsNeedingRetry(first.metadata, currentYear)) {
       const value = retry.metadata[key]
       if (value && !stillMissing.includes(key)) {
-        first.metadata[key] = value
+        first.metadata[key] = retainReading(first.metadata[key], value)
+        if (key === 'studentName') first.nameRetry = retry.nameRetry
       }
     }
   }
@@ -140,18 +168,25 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
   }
 
   const result = scoreForm(first, studentNumber, currentYear)
-  if ((!studentNumber || confirmedNumber) && first.table.reachedFooter && !needsWiderScan(result)) return result
-
   let trailingScheduleRetry: TableColumnRetry | undefined
-  const expanded = options.fullForm ? undefined : await tryScanArea(1)
+  const needsExpanded = !first.table.reachedFooter || needsWiderScan(result) || (studentNumber && !confirmedNumber)
+  const expanded = !options.fullForm && needsExpanded ? await tryScanArea(1) : undefined
   if (expanded) {
     recoverMetadata(expanded)
     const originalTable = scoreForm(first, studentNumber, currentYear)
     const widerTable = scoreForm({ ...first, table: expanded.table }, studentNumber, currentYear)
-    if (improvesTable(originalTable, widerTable)) first.table = expanded.table
-    else {
+    if (improvesTable(originalTable, widerTable)) {
+      expanded.table.scheduleRetry?.apply(firstReading.lines)
+      for (const subject of expanded.table.subjects) {
+        const previous = first.table.subjects.filter(row => row.code.value === subject.code.value)
+        if (previous.length !== 1) continue
+        for (const key of ['code', 'description', 'units', 'section'] as const) subject[key] = retainReading(previous[0][key], subject[key])
+      }
+      first.table = expanded.table
+    } else {
       first.table.unitsRetry?.apply(expanded.lines)
       first.table.scheduleRetry?.apply(expanded.lines)
+      recoverTableFields(first.table, expanded.table)
       if (recoverTrailingSubjects(first.table, expanded.table)) trailingScheduleRetry = expanded.table.scheduleRetry
     }
   }
@@ -160,7 +195,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     throw new ImageQualityError('The scanner could not confirm the student number. Choose a clear image of the RTU Registration/Assessment Form with the Student Number label and number visible.')
   }
 
-  async function tryColumnRetry(columns: TableColumnRetry[], upscale?: number) {
+  async function tryColumnRetry(columns: TableColumnRetry[], upscale?: number, backgroundRemoval?: boolean) {
     const { pageWidth, pageHeight } = first
     const left = Math.max(0, Math.min(...columns.map(column => column.left))) / pageWidth
     const right = Math.min(pageWidth, Math.max(...columns.map(column => column.right))) / pageWidth
@@ -169,7 +204,7 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     if (left >= right || top >= bottom) return
     options.signal?.throwIfAborted()
     options.onStage?.('rechecking-details')
-    const reading = await recognizeArea(bottom, [left, right], top, upscale).catch(() => undefined)
+    const reading = await recognizeArea(bottom, [left, right], top, upscale, backgroundRemoval).catch(() => undefined)
     options.signal?.throwIfAborted()
     if (reading) for (const column of columns) column.apply(reading.lines, true)
   }
@@ -179,9 +214,21 @@ export async function scanRegistrationPhoto(file: File, studentNumber: string | 
     await tryColumnRetry([unitsRetry])
   }
   const scheduleRetries = [first.table.scheduleRetry, trailingScheduleRetry].filter(retry => retry !== undefined)
-  if (scheduleRetries.length && first.table.subjects.some(subject => subject.meetings.some(meeting => meeting.review.includes('schedule')))) {
-    await tryColumnRetry(scheduleRetries, 2)
+  if (scheduleRetries.length) await tryColumnRetry(scheduleRetries, 2)
+  requireScheduleAgreement(first.table)
+
+  if (first.table.cellRetries) for (const retries of first.table.cellRetries.values()) for (const retry of retries) {
+    if (!retry.needed()) continue
+    await tryColumnRetry([retry], 2, retry.field === 'schedule')
+    if (retry.field === 'description' && retry.needed()) await tryColumnRetry([retry], 2, true)
   }
+  const { nameRetry } = first
+  const name = first.metadata.studentName
+  if (nameRetry && name) await tryColumnRetry([{ ...nameRetry, apply(lines) {
+    const reading = nameRetry.read(lines)
+    if (reading) first.metadata.studentName = corroborateStudentName(name, reading)
+  } }], 2, true)
   options.signal?.throwIfAborted()
+  requireScheduleAgreement(first.table)
   return scoreForm(first, studentNumber, currentYear)
 }
