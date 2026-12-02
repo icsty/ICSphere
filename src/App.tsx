@@ -4,9 +4,11 @@ import { lazy, Suspense } from 'react'
 import { useAuth } from './hooks/useAuth'
 import { navigate, readRoute, resolveScreen } from './lib/navigation'
 import LandingPage from './pages/LandingPage'
+import ApprovedDashboard from './pages/ApprovedDashboard'
 import ApprovedProfile from './pages/ApprovedProfile'
 import { StudentScreen } from './pages/StudentScreens'
 import { ApplicantLayout } from './components/ApplicantLayout'
+import { ThemeSelect } from './components/ThemeSelect'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
@@ -16,8 +18,8 @@ const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(modu
 function App() {
   const auth = useAuth()
   const [route, setRoute] = useState(() => readRoute(window.location.pathname))
-  const profilePreview = import.meta.env.DEV && route === '/preview/profile'
-  const registration = useRegistrationAccount(auth, !profilePreview)
+  const skipRegistrationLookup = import.meta.env.DEV && (route === '/preview/profile' || route === '/preview/dashboard')
+  const registration = useRegistrationAccount(auth, !skipRegistrationLookup)
   const previousSession = useRef(false)
   const account = registration.data
   const application = account?.application
@@ -76,8 +78,9 @@ function App() {
 
   if (route === '/') return <LandingPage auth={auth} />
 
-  if (auth.loading) return <main className="route-message"><h1>Checking your session…</h1><p role="status">Please wait while your account session is restored.</p></main>
+  if (auth.loading) return <main className="route-message"><ThemeSelect /><h1>Checking your session…</h1><p role="status">Please wait while your account session is restored.</p></main>
   if (profileLoadError) return <main className="route-message">
+    <ThemeSelect />
     <a className="wordmark" href="/">ICSphere<span className="brand-period">.</span></a>
     <h1>Your profile could not be loaded.</h1>
     <p role="alert">{registration.error}</p>
@@ -85,12 +88,13 @@ function App() {
       {registration.loading ? 'Retrying…' : 'Retry account check'}
     </button>
   </main>
-  if (checkingAccount) return <main className="route-message"><h1>Checking your account…</h1><p role="status">Retrieving your registration and access status.</p></main>
+  if (checkingAccount) return <main className="route-message"><ThemeSelect /><h1>Checking your account…</h1><p role="status">Retrieving your registration and access status.</p></main>
 
   if (screen.access !== 'screen') {
     const missing = screen.access === 'missing'
     const signIn = screen.access === 'signin'
     return <main className="route-message">
+      <ThemeSelect />
       <a className="wordmark" href="/">ICSphere<span className="brand-period">.</span></a>
       <h1>{missing ? 'Page not found.' : signIn ? 'Sign in to continue.' : 'Student access requires approval.'}</h1>
       <p>{missing ? 'This page is not available. Return to ICSphere to continue.' : signIn ? 'Use your Google account to begin your registration.' : 'Your account is signed in, but student approval has not been confirmed. Registration and verification are the next steps.'}</p>
@@ -115,10 +119,16 @@ function App() {
       preferredName={account?.preferredName} refresh={registration.refresh} />}
   </StudentLayout>
 
+  if (!screen.preview && approved && application && screen.path === '/dashboard') {
+    return <StudentLayout auth={auth} path={screen.path} preview={false}>
+      <ApprovedDashboard application={application} preferredName={account?.preferredName} />
+    </StudentLayout>
+  }
+
   return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
     <Suspense fallback={<p role="status">Loading your academic information…</p>}>
-      {!screen.preview && application && ['/dashboard', '/schedule'].includes(screen.path)
-        ? <ApprovedSchedule application={application} dashboard={screen.path === '/dashboard'} />
+      {!screen.preview && application && screen.path === '/schedule'
+        ? <ApprovedSchedule application={application} />
         : <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />}
     </Suspense>
   </StudentLayout>

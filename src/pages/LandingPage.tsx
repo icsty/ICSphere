@@ -2,6 +2,7 @@
 
 import { ArrowUp, BookOpenText, CalendarDays, Library, Mail, Megaphone } from 'lucide-react'
 import { LandingMobileNavigation } from '../components/LandingMobileNavigation'
+import { ThemeSelect } from '../components/ThemeSelect'
 
 const copyrightYear = new Date().getFullYear()
 const landingSections = [
@@ -36,8 +37,11 @@ function LandingPage({ auth }: { auth: AuthState }) {
         {landingSections.map(section => <button key={section.id} onClick={() => scrollToSection(section.id)}>{section.label}</button>)}
       </nav>
       <div className="landing-header-actions">
-        {auth.session ? <a className="entrance-primary header-sign-in" href="/onboarding">Account</a> : <button className="entrance-primary header-sign-in" aria-label="Sign in with Google" disabled={disabled} onClick={() => void auth.signIn()}>{opening ? 'Opening...' : 'Sign in'}</button>}
-        <LandingMobileNavigation onNavigate={scrollToSection} sections={landingSections} />
+        <ThemeSelect />
+        <div className="landing-account-actions">
+          {auth.session ? <a className="entrance-primary header-sign-in" href="/onboarding">Account</a> : <button className="entrance-primary header-sign-in" aria-label="Sign in with Google" disabled={disabled} onClick={() => void auth.signIn()}>{opening ? 'Opening...' : 'Sign in'}</button>}
+          <LandingMobileNavigation onNavigate={scrollToSection} sections={landingSections} />
+        </div>
       </div>
     </div></header>
 

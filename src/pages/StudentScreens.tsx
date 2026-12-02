@@ -2,6 +2,7 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { AuthState } from '../hooks/useAuth'
 import { Onboarding, Verification } from './ApplicantScreens'
+import ApprovedDashboard from './ApprovedDashboard'
 
 function PageHeading({ title, description }: { title: string; description: string }) {
   return <header className="page-heading"><p className="section-kicker">Student workspace</p><h1>{title}</h1><p>{description}</p></header>
@@ -9,14 +10,6 @@ function PageHeading({ title, description }: { title: string; description: strin
 
 function EmptyState({ title, children }: { title: string; children: ReactNode }) {
   return <div className="empty-state"><h3>{title}</h3><p>{children}</p></div>
-}
-
-function Dashboard() {
-  return <><PageHeading title="Your academic day" description="Classes first, followed by the academic updates that need your attention." />
-    <div className="dashboard-grid"><section className="schedule-overview"><div className="section-title-row"><h2>Today’s classes</h2><a className="text-link" href="/preview/schedule">My schedule</a></div><EmptyState title="Your schedule starts here.">No class schedule is connected. After verification and schedule extraction are available, your classes will appear here.</EmptyState><div className="week-strip" aria-label="Weekday overview">{['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(day => <div key={day}><span>{day}</span><p>No entries</p></div>)}</div></section>
-    <aside className="dashboard-aside"><h2>Academic updates</h2><EmptyState title="No announcements to show">Published department updates will appear here when the content service is connected.</EmptyState><a className="text-link" href="/preview/announcements">View announcements</a></aside></div>
-    <section className="quick-links"><h2>Plan ahead</h2><a href="/preview/enrollment"><strong>Enrollment information</strong><span>Procedures and requirements by academic term</span></a><a href="/preview/resources"><strong>Academic resources</strong><span>Materials organized around your subjects</span></a></section>
-  </>
 }
 
 function Schedule() {
@@ -60,7 +53,7 @@ export function StudentScreen({ path, auth, preview }: { path: string; auth: Aut
   switch (path) {
     case '/onboarding': return <Onboarding auth={auth} preview={preview} />
     case '/verification': return <Verification preview={preview} />
-    case '/dashboard': return <Dashboard />
+    case '/dashboard': return preview ? <ApprovedDashboard preview /> : null
     case '/schedule': return <Schedule />
     case '/announcements': return <Announcements />
     case '/enrollment': return <Enrollment />

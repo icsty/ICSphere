@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
 import type { AuthState } from '../hooks/useAuth'
 import { studentPages } from '../lib/navigation'
+import { ThemeSelect } from './ThemeSelect'
 import { LayoutDashboard, CalendarDays, Megaphone, BookOpenText, Library, UserRound, ClipboardList, ShieldCheck, LogOut, Home } from 'lucide-react'
 
 const navigationIcons = { '/dashboard': LayoutDashboard, '/schedule': CalendarDays, '/announcements': Megaphone, '/enrollment': BookOpenText, '/resources': Library, '/profile': UserRound }
@@ -42,6 +43,7 @@ export function StudentLayout({ auth, path, preview, children }: { auth: AuthSta
       <div className="workspace-body">
         <header className="workspace-topbar">
           <span>{preview ? 'Local development preview · No student data' : 'Student account'}</span>
+          <ThemeSelect />
           {auth.session ? <button className="text-button workspace-account-action" disabled={Boolean(auth.action)} onClick={() => void auth.signOut()}><LogOut className="ui-icon" aria-hidden="true" /><span>{auth.action === 'signout' ? 'Signing out…' : 'Sign out'}</span></button> : <a className="workspace-account-action" href="/"><Home className="ui-icon" aria-hidden="true" /><span>Back to ICSphere</span></a>}
         </header>
         <main className="workspace-main" id="workspace-main" tabIndex={-1}>

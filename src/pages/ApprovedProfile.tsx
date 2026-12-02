@@ -1,21 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { UserRound } from 'lucide-react'
 import { formatRegistrationTimestamp, readOwnRegistrationDocument, registrationRequest, type Application } from '../lib/registration'
-import { maxPreferredNameLength, RTU_PROGRAM_CODE, RTU_PROGRAM_NAME, validatePreferredName } from '../lib/registrationValidation'
+import { recordedText, registeredFullName, registeredProgram } from '../lib/registrationDisplay'
+import { maxPreferredNameLength, validatePreferredName } from '../lib/registrationValidation'
 
 type ProfileProps =
   | { preview: true; application?: never; email?: never }
   | { preview?: false; application: Application; email?: string; token?: string; preferredName?: string; refresh?: () => void }
-
-function recordedText(value: unknown) {
-  return typeof value === 'string' && value.trim() ? value : undefined
-}
-
-function programName(evidence?: Application['original']) {
-  const manualCode = recordedText(evidence?.programCode)?.trim().toUpperCase()
-  const legacyCode = recordedText(evidence?.programField)?.trim().split(/[\s:]/, 1)[0].toUpperCase()
-  return (manualCode ?? legacyCode) === RTU_PROGRAM_CODE ? RTU_PROGRAM_NAME : undefined
-}
 
 function ProfileField({ label, children, identifier = false }: { label: string; children: ReactNode; identifier?: boolean }) {
   return <div>
@@ -167,9 +158,9 @@ export default function ApprovedProfile(props: ProfileProps) {
   const firstName = recordedText(personal?.firstName)
   const lastName = recordedText(personal?.lastName)
   const studentNumber = recordedText(personal?.studentNumber)
-  const fullName = [firstName, middleName, lastName, suffix].filter(Boolean).join(' ')
+  const fullName = registeredFullName(personal)
   const initials = [firstName, lastName].map(name => name?.match(/\p{L}\p{M}*/u)?.[0]).join('').toUpperCase()
-  const program = programName(application?.original)
+  const program = registeredProgram(application?.original)
   const approved = application?.status === 'approved'
   const linkPrefix = props.preview ? '/preview' : ''
 

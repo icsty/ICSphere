@@ -13,8 +13,8 @@ declare global {
 }
 
 const subscribe = (listener: () => void) => window.icsphereTheme?.subscribe(listener) ?? (() => {})
-const getSnapshot = () => window.icsphereTheme?.getPreference() ?? 'dark'
-const getServerSnapshot = () => 'dark' as const
+const getSnapshot = () => window.icsphereTheme?.getPreference() ?? 'system'
+const getServerSnapshot = () => 'system' as const
 
 export function ThemeSelect() {
   const preference = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)

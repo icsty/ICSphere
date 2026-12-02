@@ -13,17 +13,17 @@ function SubjectName({ subject }: { subject: Subject }) {
     </>;
 }
 
-export function ApprovedSchedule({ application, dashboard }: { application: Application; dashboard: boolean }) {
+export function ApprovedSchedule({ application }: { application: Application }) {
     const { academic } = application;
 
     return <div className="approved-schedule">
         <header className="page-heading approved-schedule-heading">
-            <h1>{dashboard ? 'Your academic schedule' : 'My schedule'}</h1>
+            <h1>My schedule</h1>
             <p>{academic.schoolYearSemester}{academic.section ? ` · ${academic.section}` : ''} · {academic.totalUnits} units</p>
         </header>
         {academic.subjects.length > 0 ? <>
             <p className="approved-schedule-note">Schedule and classroom details are shown as submitted in your approved registration.</p>
-            <div key={dashboard ? 'dashboard' : 'schedule'} className="table-scroll approved-schedule-scroll" role="region" aria-label="Enrolled subjects" tabIndex={0}>
+            <div className="table-scroll approved-schedule-scroll" role="region" aria-label="Enrolled subjects" tabIndex={0}>
                 <table className="approved-schedule-table">
                     <thead><tr>
                         <th scope="col">Subject</th>
