@@ -1,6 +1,6 @@
-import { RegistrationRequestError } from '../registration.ts'
+import { RegistrationRequestError } from '../registration.js'
 import type { ReviewDraft } from '../registrationMeetings.ts'
-import { RTU_PROGRAM_CODE } from '../registrationValidation.ts'
+import { RTU_PROGRAM_CODE } from '../registrationValidation.js'
 import type { ScanResult } from './registrationForm.ts'
 import { scanRegistrationPhoto } from './scanPhoto.ts'
 

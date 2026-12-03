@@ -5,13 +5,48 @@ const path=require('node:path')
 const vm=require('node:vm')
 const ts=require('typescript')
 
-function load(file,overrides={}) {
-  const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  const exported={}
-  const localRequire=name=>name in overrides ? overrides[name] : name.startsWith('.') ? load(path.resolve(path.dirname(file),name),overrides) : require(name)
-  vm.runInNewContext(code,{exports:exported,require:localRequire,Error,Buffer,structuredClone,URL,AbortSignal,fetch:overrides.fetch||fetch,process:{env:overrides.env||{}}})
+
+function load(file, overrides = {}) {
+  const resolvedFile = path.resolve(file)
+  const code = ts.transpileModule(fs.readFileSync(resolvedFile, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText
+
+  const exported = {}
+  const localRequire = name => {
+    if (Object.prototype.hasOwnProperty.call(overrides, name)) {
+      return overrides[name]
+    }
+
+    if (name.startsWith('.')) {
+      const resolved = path.resolve(
+        path.dirname(resolvedFile),
+        name.replace(/\.js$/, '.ts')
+      )
+      return load(resolved, overrides)
+    }
+
+    return require(name)
+  }
+
+  vm.runInNewContext(code, {
+    exports: exported,
+    require: localRequire,
+    Error,
+    Buffer,
+    structuredClone,
+    URL,
+    AbortSignal,
+    fetch: overrides.fetch || fetch,
+    process: { env: overrides.env || {} },
+  })
+
   return exported
 }
+
 const {validatePersonal,validateAcademic}=load('src/lib/registration.ts')
 const email='2020-000001@rtu.edu.ph'
 const personal={lastName:'Dela Cruz',firstName:'Ana',middleName:'',suffix:'',studentNumber:'2020-000001'}

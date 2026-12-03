@@ -7,22 +7,47 @@ const path = require('node:path')
 const { renderToStaticMarkup } = require('react-dom/server')
 const { createElement } = require('react')
 
+
 function load(file, globals = {}) {
-  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  const resolvedFile = path.resolve(file)
+  const code = ts.transpileModule(fs.readFileSync(resolvedFile, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
   }).outputText
+
   const exported = {}
+
   function localRequire(name) {
     if (name.startsWith('.')) {
-      const target = path.resolve(path.dirname(file), name)
-      const source = [target, `${target}.ts`, `${target}.tsx`].find(candidate => fs.existsSync(candidate))
-      if (source) return load(source)
+      const target = path.resolve(
+        path.dirname(resolvedFile),
+        name.replace(/\.js$/, '.ts')
+      )
+
+      const source = [
+        target,
+        `${target}.tsx`,
+        `${target}.ts`,
+      ].find(candidate => fs.existsSync(candidate))
+
+      if (source) return load(source, globals)
     }
+
     return require(name)
   }
-  vm.runInNewContext(code, { exports: exported, require: localRequire, ...globals })
+
+  vm.runInNewContext(code, {
+    exports: exported,
+    require: localRequire,
+    ...globals,
+  })
+
   return exported
 }
+
 
 const { resolveScreen, readRoute } = load('src/lib/navigation.ts')
 const { default: LandingPage } = load('src/pages/LandingPage.tsx')

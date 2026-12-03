@@ -5,14 +5,36 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('typescript')
 
+
 function load(file, overrides = {}) {
-  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  const resolvedFile = path.resolve(file)
+  const code = ts.transpileModule(fs.readFileSync(resolvedFile, 'utf8'), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2023,
+    },
   }).outputText
+
   const exported = {}
-  vm.runInNewContext(code, { exports: exported, require: name => overrides[name] ?? load(path.resolve(path.dirname(file), name)) })
+  vm.runInNewContext(code, {
+    exports: exported,
+    require: name => {
+      if (Object.prototype.hasOwnProperty.call(overrides, name)) {
+        return overrides[name]
+      }
+
+      const resolved = path.resolve(
+        path.dirname(resolvedFile),
+        name.replace(/\.js$/, '.ts')
+      )
+
+      return load(resolved)
+    },
+  })
+
   return exported
 }
+
 
 const { validateForm, parseForm, scoreForm, fuzzyMatch, editDistance, corroborateStudentName, formatStudentName, splitRegistrationName, parseMeetingSchedule, reviewMeetingSchedule,
   meetingScheduleCandidates, reconcileClassroomReadings, requireScheduleAgreement } = load('src/lib/scanner/registrationForm.ts')

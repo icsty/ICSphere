@@ -1,4 +1,4 @@
-import { validateStudentName, validateStudentNumber } from './registrationValidation.ts';
+import { validateStudentName, validateStudentNumber } from './registrationValidation.js';
 export const maxRegistrationPhotoBytes = 3 * 1024 * 1024;
 
 export type PersonalDetails = {
