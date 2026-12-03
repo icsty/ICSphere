@@ -15,6 +15,7 @@ import type { RegistrationReceipt } from './pages/RegistrationSubmission'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
 
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
+const AdminResources = lazy(() => import('./pages/AdminResources'))
 const AdminAnnouncements = lazy(() => import('./pages/AdminAnnouncements'))
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
@@ -136,6 +137,7 @@ function App() {
     <Suspense fallback={<p role="status">Loading administration…</p>}>
       {screen.path === '/admin' && <AdminDashboard key={userId} token={auth.session?.access_token || ''} />}
       {screen.path === '/admin/announcements' && <AdminAnnouncements />}
+      {screen.path === '/admin/resources' && <AdminResources />}
       {screen.path === '/admin/registrations' && <RegistrationReview key={userId} auth={auth}
         requestedId={new URLSearchParams(location.search).get('application')} />}
     </Suspense>

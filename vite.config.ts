@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), {
       name: 'icsphere-api',
       configureServer(server) {
-        for (const service of ['registration', 'announcements']) {
+        for (const service of ['registration', 'announcements', 'academic-resources']) {
           server.middlewares.use(`/api/${service}`, async (request, response) => {
             try {
               const { default: handler } = await server.ssrLoadModule(`/api/${service}.ts`)

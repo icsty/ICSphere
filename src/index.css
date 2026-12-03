@@ -814,3 +814,49 @@ dialog::backdrop { background: var(--overlay); }
   .registration-progress-list { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding-block: var(--space-2); }
   .registration-progress-list li { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); }
 }
+
+/* Academic Resource Download Button */
+.resource-action-wrapper {
+  margin-top: 14px;
+}
+
+.resource-download-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 10px 16px;
+  border-radius: 9px;
+  background: #2563eb;
+  color: #ffffff !important;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none !important;
+  border: 1px solid #3b82f6;
+  cursor: pointer;
+  transition:
+    background 180ms ease,
+    transform 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.resource-download-button:hover {
+  background: #1d4ed8;
+  transform: translateY(-2px);
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.3);
+}
+
+.resource-download-button:active {
+  transform: translateY(0) scale(0.97);
+  box-shadow: none;
+}
+
+.resource-download-button:focus-visible {
+  outline: 3px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.resource-unavailable {
+  color: #ef9a9a;
+  font-size: 12px;
+}
