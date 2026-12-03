@@ -1,8 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { maxRegistrationPhotoBytes, validateAcademic, validatePersonal } from '../src/lib/registration.ts';
-import { RTU_PROGRAM_CODE, validateInstitutionalEmail, validatePreferredName } from '../src/lib/registrationValidation.ts';
+import { maxRegistrationPhotoBytes, validateAcademic, validatePersonal } from '../src/lib/registration.js';
+import { RTU_PROGRAM_CODE, validateInstitutionalEmail, validatePreferredName } from '../src/lib/registrationValidation.js';
 export const config = { maxDuration: 60 };
 export type RegistrationRequest = IncomingMessage & {
     body?: unknown;
