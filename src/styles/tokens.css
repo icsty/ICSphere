@@ -222,7 +222,7 @@
   border: 1px solid var(--border, #e5e7eb);
   border-radius: 18px;
   background: var(--surface, #fff);
-  color: var(--text, #111827);
+  color: var(--foreground);
   box-shadow: 0 18px 55px rgb(15 23 42 / 18%);
   animation: help-chat-appear 180ms ease-out;
 }
@@ -368,7 +368,7 @@
 .help-chat-footer {
   padding: 11px 16px;
   border-top: 1px solid var(--border, #e5e7eb);
-  color: var(--muted, #6b7280);
+  color: var(--muted-foreground);
   font-size: 11px;
   text-align: center;
 }
@@ -491,7 +491,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  color: var(--text, white);
+  color: var(--foreground);
   font-size: 0.9rem;
   font-weight: 550;
 }
@@ -505,7 +505,7 @@
   border: 1px solid var(--border, #d1d5db);
   border-radius: 10px;
   background: var(--background, #fff);
-  color: var(--text, white);
+  color: var(--foreground);
   font: inherit;
   font-size: 0.95rem;
   transition:
@@ -572,7 +572,7 @@
   padding: 24px;
   border: 1px dashed var(--border, #d1d5db);
   border-radius: 14px;
-  color: var(--muted, #6b7280);
+  color: var(--muted-foreground);
 }
 
 .announcement-admin-item {
@@ -603,7 +603,7 @@
 
 .announcement-admin-item h3 {
   margin: 8px 0;
-  color: var(--text, #111827);
+  color: var(--foreground);
   font-size: 1.05rem;
   font-weight: 650;
   line-height: 1.4;
@@ -611,7 +611,7 @@
 
 .announcement-admin-item > div:first-child > p:last-child {
   margin: 0;
-  color: var(--muted, #6b7280);
+  color: var(--muted-foreground);
   font-size: 0.94rem;
   line-height: 1.65;
   white-space: pre-wrap;
@@ -624,7 +624,7 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  color: var(--muted, #6b7280);
+  color: var(--muted-foreground);
   font-size: 0.75rem;
   font-weight: 650;
   letter-spacing: 0.04em;
