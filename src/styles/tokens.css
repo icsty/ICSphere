@@ -233,7 +233,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px;
-  background: #111827;
+  background: var(--surface-secondary, #091f4d);
   color: #fff;
 }
 
@@ -293,7 +293,8 @@
   max-width: 95%;
   padding: 12px 14px;
   border-radius: 4px 14px 14px;
-  background: var(--surface-secondary, #f3f4f6);
+  background: var(--surface-secondary, #091f4d);
+  color: var(--color-white);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -321,8 +322,8 @@
   padding: 11px 13px;
   border: 1px solid var(--border, #e5e7eb);
   border-radius: 11px;
-  background: var(--surface, #fff);
-  color: white;
+  background: var(--surface-secondary, #091f4d);
+  color: var(--color-white);
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -331,8 +332,8 @@
 }
 
 .help-chat-topics button:hover {
-  border-color: #2563eb;
-  background: rgb(37 99 235 / 6%);
+  border-color: #ffffff;
+  background: var(--surface-secondary, #000000);
 }
 
 .help-chat-page-link {
