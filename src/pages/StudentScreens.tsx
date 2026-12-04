@@ -1,3 +1,4 @@
+import ReactMarkdown from 'react-markdown'
 import { Download, ExternalLink } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -101,18 +102,34 @@ function useAnnouncements(accessToken: string | undefined) {
 }
 
 function AnnouncementCards({ announcements, heading: Heading }: { announcements: Announcement[]; heading: 'h2' | 'h3' }) {
-  return <div className="announcement-list">
-    {announcements.map(announcement => <article className="announcement-card" key={announcement.id}>
-      <div className="section-title-row">
-        <Heading>{announcement.title}</Heading>
-        <span className={`priority-${announcement.priority}`}>{announcement.priority}</span>
-      </div>
-      <p>{announcement.message}</p>
-      <p className="muted">Published {new Date(announcement.published_at || announcement.created_at).toLocaleDateString('en-PH', {
-        year: 'numeric', month: 'long', day: 'numeric',
-      })}</p>
-    </article>)}
-  </div>
+  return (
+    <div className="announcement-list">
+      {announcements.map(announcement => (
+        <article className="announcement-card" key={announcement.id}>
+          <div className="section-title-row">
+            <Heading>{announcement.title}</Heading>
+            <span className={`priority-${announcement.priority}`}>
+              {announcement.priority}
+            </span>
+          </div>
+
+          <div className="announcement-message">
+            <ReactMarkdown>
+              {announcement.message}
+            </ReactMarkdown>
+          </div>
+
+          <p className="muted">
+            Published {new Date(announcement.published_at || announcement.created_at).toLocaleDateString('en-PH', {
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+            })}
+          </p>
+        </article>
+      ))}
+    </div>
+  )
 }
 
 export function DashboardAnnouncements({ auth }: { auth: AuthState }) {

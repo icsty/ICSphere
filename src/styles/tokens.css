@@ -635,6 +635,76 @@
   flex-shrink: 0;
 }
 
+/* Student announcement Markdown formatting */
+
+.announcement-message {
+  color: var(--foreground);
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.announcement-message p {
+  margin: 0 0 1.2rem;
+}
+
+.announcement-message p:last-child {
+  margin-bottom: 0;
+}
+
+.announcement-message h1,
+.announcement-message h2,
+.announcement-message h3 {
+  margin: 1.2rem 0 0.8rem;
+  color: var(--foreground);
+  line-height: 1.4;
+}
+
+.announcement-message ul,
+.announcement-message ol {
+  margin: 0 0 1.2rem;
+  padding-left: 1.5rem;
+}
+
+.announcement-message a {
+  color: var(--link);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.announcement-message strong {
+  font-weight: 700;
+}
+
+/* Student announcement cards */
+
+.announcement-card {
+  padding: 24px;
+  margin-bottom: 24px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgb(15 23 42 / 5%);
+}
+
+.announcement-card:last-child {
+  margin-bottom: 0;
+}
+
+.announcement-card .section-title-row {
+  margin-bottom: 16px;
+}
+
+.announcement-card .announcement-message {
+  margin-top: 16px;
+}
+
+.announcement-card > .muted {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8rem;
+}
+
 /* Responsive layout */
 
 @media (max-width: 700px) {
