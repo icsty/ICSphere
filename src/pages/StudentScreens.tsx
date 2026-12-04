@@ -217,6 +217,7 @@ function Announcements({ auth }: { auth: AuthState }) {
 }
 
 
+
 function Enrollment() {
   return (
     <>
@@ -229,30 +230,24 @@ function Enrollment() {
         <section>
           <h2>Enrollment procedure</h2>
 
-          <div className="enrollment-video">
-            <div className="video-placeholder">
-              <div className="video-play-icon">
-                <span>▶</span>
-              </div>
-              <p>Official enrollment video</p>
-              <span>Video coming soon</span>
-            </div>
-
-            <div className="video-controls">
-              <button type="button" disabled aria-label="Play video">▶</button>
-              <div className="video-progress">
-                <div />
-              </div>
-              <span>00:00 / 00:00</span>
-              <span>🔊</span>
-              <span>⛶</span>
+          <div className="enrollment-video w-full overflow-hidden rounded-xl border border-border bg-black">
+            <div className="aspect-video w-full">
+              <iframe
+                src="https://drive.google.com/file/d/1qGuENVWn1s9jVLCB4lYLhKxqvr7s91oK/preview"
+                title="Official RTU Enrollment Guide"
+                className="h-full w-full border-0"
+                allow="autoplay; encrypted-media; picture-in-picture"
+                allowFullScreen
+                loading="lazy"
+              />
             </div>
           </div>
 
-          <h3>Enrollment video guide</h3>
+          <h3>Official enrollment video guide</h3>
           <p>
-            The official university enrollment procedure video will be
-            available here once published.
+            Watch the university-provided video for guidance on the
+            enrollment procedure. Follow the official RTU announcements
+            for the latest schedules and requirements.
           </p>
         </section>
 
@@ -272,6 +267,7 @@ function Enrollment() {
     </>
   )
 }
+
 
 
 
