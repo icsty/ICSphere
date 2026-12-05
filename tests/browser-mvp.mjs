@@ -10,8 +10,15 @@ await new Promise((resolve, reject) => {
 })
 let sequence = 0
 const waiting = new Map()
+const workerRegistrations = new Map()
 socket.addEventListener('message', event => {
   const message = JSON.parse(event.data)
+  if (message.method === 'ServiceWorker.workerRegistrationUpdated') {
+    for (const registration of message.params.registrations) {
+      if (registration.isDeleted) workerRegistrations.delete(registration.scopeURL)
+      else workerRegistrations.set(registration.scopeURL, registration.registrationId)
+    }
+  }
   const entry = waiting.get(message.id)
   if (entry) {
     waiting.delete(message.id)
@@ -33,7 +40,7 @@ async function evaluate(expression) {
 }
 async function until(expression) {
   for (let i = 0; i < 120; i++) {
-    if (await evaluate(`Boolean(${expression})`)) return
+    if (await evaluate(`(async () => Boolean(${expression}))()`)) return
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw new Error(`Timed out: ${expression}`)
@@ -49,6 +56,7 @@ try {
   await call('Network.enable')
   await call('Network.setBlockedURLs', { urls: ['https://drive.google.com/*'] })
   await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await call('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' })
   await call('Page.navigate', { url: `${origin}/preview/resources` })
   await until('document.querySelector("h1")?.textContent === "Academic resources" && !document.getElementById("boot-splash")')
   await evaluate(`(async () => {
@@ -59,7 +67,7 @@ try {
     const { createRoot } = domModule.default || domModule;
     const { AcademicResources, AdminResources } = await import('/src/pages/AcademicResources.tsx');
     const { EnrollmentGuides } = await import('/src/pages/EnrollmentGuides.tsx');
-    const { ApprovedSchedule } = await import('/src/pages/ApprovedSchedule.tsx');
+    const { ApprovedSchedule, UpcomingClasses } = await import('/src/pages/ApprovedSchedule.tsx');
     const { HelpChat } = await import('/src/components/HelpChat.tsx');
     const { StudentScreen } = await import('/src/pages/StudentScreens.tsx');
     const rootElement = document.getElementById('root');
@@ -78,6 +86,8 @@ try {
       { code: 'TEST102', description: 'Second class', units: '3.00', section: 'ICS-01', schedule: 'M 10:00a - 11:00a', classroom: 'R2' },
     ];
     let correction = {};
+    let preferences = { inApp: false, leadMinutes: 15, publicKey: null };
+    Date.now = () => Date.parse('2026-12-07T02:10:00Z');
     const calls = [];
     window.fetch = async (url, options) => {
       const path = new URL(url, location.origin).pathname;
@@ -96,7 +106,10 @@ try {
         if (body) correction = { [body.index]: { schedule: body.schedule, classroom: body.classroom } };
         result = { corrections: correction, revision: Number(Boolean(Object.keys(correction).length)) };
       } else if (path === '/api/reminders') {
-        result = { inApp: false, leadMinutes: 15, publicKey: null };
+        if (body?.action === 'preferences') {
+          preferences = { ...preferences, inApp: body.inApp, leadMinutes: body.leadMinutes };
+        }
+        result = body ? { success: true } : preferences;
       } else if (path === '/api/assistant') {
         result = { answer: 'Synthetic guided explanation.', source: 'ai' };
       } else throw new Error('Unexpected fixture request: ' + path);
@@ -116,6 +129,7 @@ try {
           enrollment: react.createElement(EnrollmentGuides, { token }),
           announcements: react.createElement(StudentScreen, { path: '/announcements', auth: { session: { access_token: token } }, preview: false }),
           schedule: react.createElement(ApprovedSchedule, { token, application: { academic: { subjects, schoolYearSemester: 'Synthetic term', totalUnits: '6.00' } } }),
+          upcoming: react.createElement(UpcomingClasses, { token, application: { academic: { subjects } } }),
           help: react.createElement(HelpChat, { token }),
         };
         root.render(view[screen]);
@@ -165,6 +179,30 @@ try {
   await until('document.body.innerText.includes("Schedule correction saved.")')
   assert.equal(await evaluate('window.mvpFixture.calls.find(call => call.path === "/api/schedule").body.acknowledgeOverlap'), true)
 
+  await until('document.querySelector("input[name=inApp]")')
+  await evaluate('document.querySelector("input[name=inApp]").click()')
+  await write('select[name=leadMinutes]', '30')
+  await click('Save reminder settings')
+  await until('document.body.innerText.includes("Reminder preferences saved.") && document.querySelector("select[name=leadMinutes]")?.value === "30"')
+  await show('upcoming')
+  await until('document.querySelector(".dashboard-upcoming li .badge")?.textContent === "Class soon"')
+  assert.match(await evaluate('document.querySelector(".dashboard-upcoming li").innerText'), /TEST101.*Class soon/s)
+  assert.match(await evaluate('document.querySelector(".dashboard-upcoming li p").textContent'), /Mon.*10:30/)
+  await show('schedule')
+  await until('document.querySelector("input[name=inApp]")?.checked && document.querySelector("select[name=leadMinutes]")?.value === "30"')
+
+  await call('Browser.grantPermissions', { origin, permissions: ['notifications'] })
+  await call('ServiceWorker.enable')
+  await evaluate(`void navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(worker => { window.reminderWorker = worker })`)
+  await until('window.reminderWorker?.active')
+  const registrationId = workerRegistrations.get(`${origin}/`)
+  assert.ok(registrationId, 'The reminder service worker should be registered at the app origin.')
+  await call('ServiceWorker.deliverPushMessage', { origin, registrationId, data: JSON.stringify({
+    body: 'You have a class starting soon. Open My Schedule for the details.', tag: 'icsphere-browser-test',
+  }) })
+  await until('await window.reminderWorker.getNotifications({ tag: "icsphere-browser-test" }).then(items => items.length === 1)')
+  assert.equal(await evaluate('window.reminderWorker.getNotifications({ tag: "icsphere-browser-test" }).then(([item]) => item.title)'), 'ICSphere class reminder')
+
   const savedPreference = await evaluate('window.icsphereTheme.getPreference()')
   for (const [preference, color] of [['light', '#F5F7FA'], ['dark', '#111B30']]) {
     await evaluate(`window.icsphereTheme.setPreference(${JSON.stringify(preference)})`)
@@ -183,11 +221,17 @@ try {
   await click('My Schedule')
   await click('Explain this topic')
   await until('document.body.innerText.includes("Synthetic guided explanation.")')
-  console.log('Browser MVP passed resource filtering/download links, administrator resource save/delete, enrollment guides and video placement, announcement Markdown, schedule correction, responsive layouts, and guided help with mocked APIs.')
+  console.log('Browser MVP passed persisted reminder settings, Manila-time dashboard reminders and a notification from a simulated push, plus the existing MVP checks with mocked APIs.')
 } finally {
+  await evaluate(`window.reminderWorker?.getNotifications({ tag: 'icsphere-browser-test' }).then(items => {
+    for (const item of items) item.close()
+    return window.reminderWorker.unregister()
+  })`)
+  await call('Browser.resetPermissions')
   await call('Network.setBlockedURLs', { urls: [] })
   await call('Emulation.clearDeviceMetricsOverride')
   await call('Emulation.setEmulatedMedia', { features: [] })
+  await call('Emulation.setTimezoneOverride', { timezoneId: '' })
   await call('Page.navigate', { url: `${origin}/preview/onboarding` })
   socket.close()
 }

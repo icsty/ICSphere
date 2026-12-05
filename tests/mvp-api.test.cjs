@@ -1,5 +1,7 @@
 const { test, before, after } = require('node:test')
 const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const ts = require('typescript')
 
 const first = '00000000-0000-4000-8000-000000000001'
 const second = '00000000-0000-4000-8000-000000000002'
@@ -84,6 +86,13 @@ before(() => {
     })
     if (method === 'POST') {
       const row = JSON.parse(options.body)
+      if (url.pathname.endsWith('/reminder_preferences') && headers.get('prefer')?.includes('resolution=merge-duplicates')) {
+        const existing = rowset.find(preference => preference.user_id === row.user_id)
+        if (existing) {
+          Object.assign(existing, row)
+          return json([existing], 201)
+        }
+      }
       if (url.pathname.endsWith('/reminder_deliveries') &&
         rowset.some(existing => existing.subscription_id === row.subscription_id && existing.class_key === row.class_key))
         return json({ code: '23505', message: 'Fixture duplicate' }, 409)
@@ -206,11 +215,48 @@ test('announcement student feed excludes drafts and future notices and requests 
 test('in-app reminder settings are private and push providers are restricted', async () => {
   assert.equal((await request('reminders', pending)).statusCode, 403)
   assert.equal((await request('reminders', first, { action: 'preferences', inApp: true, leadMinutes: 7 })).statusCode, 400)
-  assert.equal((await request('reminders', first, { action: 'preferences', inApp: true, leadMinutes: 15 })).statusCode, 200)
-  assert.equal((await request('reminders', first)).body.inApp, true)
+  assert.equal((await request('reminders', first, { action: 'preferences', inApp: true, leadMinutes: 30 })).statusCode, 200)
+  const enabled = await request('reminders', first)
+  assert.equal(enabled.body.inApp, true)
+  assert.equal(enabled.body.leadMinutes, 30)
   assert.equal((await request('reminders', second)).body.inApp, false)
+  assert.equal((await request('reminders', first, { action: 'preferences', inApp: false, leadMinutes: 10 })).statusCode, 200)
+  const disabled = await request('reminders', first)
+  assert.equal(disabled.body.inApp, false)
+  assert.equal(disabled.body.leadMinutes, 10)
+  assert.equal(tables.reminder_preferences.filter(row => row.user_id === first).length, 1)
   assert.equal((await request('reminders', first, { action: 'unsubscribe', endpoint: 'https://localhost/internal' })).statusCode, 400)
   assert.ok(calls.every(call => !call.path.includes('localhost')))
+})
+
+test('the reminder function declares web-push as a traceable dependency and starts without scheduler settings', async () => {
+  const path = require.resolve('../api/reminder-job.ts')
+  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.ESNext)
+  assert.ok(source.statements.some(statement => ts.isImportDeclaration(statement) &&
+    ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === 'web-push' &&
+    statement.importClause?.name && !statement.importClause.isTypeOnly))
+  const secret = process.env.ICS_CRON_SECRET
+  delete process.env.ICS_CRON_SECRET
+  try {
+    const response = await request('reminder-job', null)
+    assert.equal(response.statusCode, 503)
+    assert.deepEqual(response.body, { error: 'Scheduled reminders are unavailable.' })
+  } finally {
+    if (secret !== undefined) process.env.ICS_CRON_SECRET = secret
+  }
+})
+
+test('upcoming classes use corrected Manila weekdays across midnight and omit past or pending slots', async () => {
+  const { upcomingMeetings } = await import('../src/lib/studentSchedule.ts')
+  const source = [{ ...subjects[0], schedule: 'S 11:30p - 11:45p; N/A' }]
+  const corrections = { 0: { schedule: `${source[0].schedule}; U 12:10a - 1:00a`, classroom: 'R1; N/A; R3' } }
+  const now = Date.parse('2026-12-05T15:55:00Z') // Saturday 11:55 p.m. in Manila
+  const next = upcomingMeetings(source, corrections, now)[0]
+  assert.deepEqual(next.days, ['U'])
+  assert.equal(next.timestamp, Date.parse('2026-12-05T16:10:00Z'))
+  assert.equal(next.timestamp - now, 15 * 60000)
+  assert.equal(next.classroom, 'R3')
+  assert.equal(source[0].schedule, 'S 11:30p - 11:45p; N/A')
 })
 
 test('authenticated cron sends one generic push per eligible occurrence', async () => {
@@ -235,6 +281,7 @@ test('authenticated cron sends one generic push per eligible occurrence', async 
   })
   try {
     assert.equal((await request('reminder-job', 'wrong-key', {})).statusCode, 401)
+    assert.equal((await request('reminder-job', settings.ICS_CRON_SECRET)).statusCode, 401)
     const result = await request('reminder-job', settings.ICS_CRON_SECRET, {})
     assert.equal(result.statusCode, 200)
     assert.deepEqual(result.body, { attempted: 1, delivered: 1, scannedAll: true })

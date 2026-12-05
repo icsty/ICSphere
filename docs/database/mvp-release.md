@@ -1,6 +1,6 @@
 # ICSphere MVP release handoff
 
-The release candidate reconciles checkpoint `4ff4429` on `mvp-completion` with production commit `561dba3`. The authorized Supabase project is `crzgazzspwarsbjvtfsl`. The team is proceeding without a full backup. Keep the existing catalog exports and record the aggregate counts below. The exports and counts are reference material for validation.
+The deployed MVP baseline is `309517f` from `release/mvp-integration`. It reconciles checkpoint `4ff4429` on `mvp-completion` with production commit `561dba3`. Vercel promoted deployment `dpl_AwxrW97K3T8XnVTDM1aFAe2JXExj` without rebuilding. The authorized Supabase project is `crzgazzspwarsbjvtfsl`. The seven forward migrations below were applied and verified during that release. The SQL and catalog exports record the completed release. The reminder fix requires only an application release.
 
 ## Before migration 1
 
@@ -256,9 +256,37 @@ For steps 2–7, retain additive tables, columns, and files on an application ro
 
 1. Before staging, confirm `SUPABASE_URL` and `VITE_SUPABASE_URL` are set to `https://crzgazzspwarsbjvtfsl.supabase.co` for Production. Use that project's service-role key for server-only `SUPABASE_SERVICE_ROLE_KEY` and its publishable key for `VITE_SUPABASE_PUBLISHABLE_KEY`. Confirm Supabase Auth Site URL and the exact app redirect, `https://ics-phere.vercel.app/`, plus the exact staged origin root if testing OAuth there. The existing Google provider uses the ICSphere Supabase callback. [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 2. Set server-only `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` to a model with eligible providers under the app's `data_collection: deny` policy. Confirm an approved student's preset help topic returns `source: "ai"`; `source: "guide"` confirms the fallback only. The handler sends the catalog help text to OpenRouter. [OpenRouter quickstart](https://openrouter.ai/docs/quickstart)
-3. Set server-only `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (a `mailto:` contact or HTTPS URL), and `ICS_CRON_SECRET` (at least 32 random characters). Store one stable VAPID pair for the production origin. Use the installed `web-push` key generator and enter values directly in secret settings. [Browser push subscription requirements](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe)
-4. After all seven SQL verifications, compare the aggregate counts and recheck GitHub `main` and the current production deployment. Obtain approval to promote the Ready, reconciled Production build. Verify a deep link, approved-student COR download, and a 401 response from an unauthenticated protected API on the live domain. If the optional provider settings changed after staging, build and verify a deployment with those settings before enabling the scheduler. [Vercel promotion](https://vercel.com/docs/deployments/promoting-a-deployment)
-5. Configure cron-job.org with an HTTPS POST every minute to `https://<production-host>/api/reminder-job` and `Authorization: Bearer <ICS_CRON_SECRET>`. Enable it after the deployment and check for HTTP 200 with `attempted`, `delivered`, and `scannedAll: true`. An unauthenticated request should return 401 once configured. A run with zero attempts proves scheduler reachability. Prove delivery with a subscribed browser and an eligible class using an authorized test setup. The sender claims an occurrence before delivery, so repeat runs should avoid duplicate notifications. [cron-job.org job configuration](https://docs.cron-job.org/rest-api.html)
+3. Configure Web Push and the scheduler using the [class reminder procedure below](#class-reminder-setup-and-delivery-test).
+4. The reconciled release `309517f` from `release/mvp-integration` was promoted after all seven SQL verifications and the aggregate count checks. Record the reviewed commit and the Vercel deployment ID for any approved follow-up release. Verify a deep link and the signed-out boundary after promotion. A deployment must pick up any environment changes before enabling the scheduler. [Vercel promotion](https://vercel.com/docs/deployments/promoting-a-deployment)
+5. Preserve the completed seven-migration state and obtain explicit approval before promoting a follow-up production build.
 6. Use approved accounts on production for read-oriented checks. Verify Google sign-in and return to the exact origin, approved student dashboard and schedule, profile and own COR download, admin registration list and document access, published announcements, enrollment guides, and signed published resource downloads. Check the applicant boundary and student denial of admin routes. Exercise registration submission and approval, schedule correction, publication transitions in Philippine time, avatar writes, reminder opt-in, and delivery against synthetic records in an authorized isolated environment. Verify startup, keyboard access, Light/Dark/System, and a mobile viewport on the live domain.
 
 Local checks use `npm run lint`, `npm run build`, `npm test`, `node tests/check-client-secrets.mjs`, and `node tests/catalog-migrations.mjs`. The last command replays the seven forward files in memory from the redacted export and can use an existing PGlite install via `ICSPHERE_PGLITE_PATH`. With Vite and isolated Chrome on port 9228, run `tests/browser-registration.mjs` and `tests/browser-mvp.mjs` sequentially. These checks use synthetic fixtures.
+
+## Class reminder setup and delivery test
+
+### Vercel configuration
+
+1. Open the `icsty/ics-phere` project in Vercel and go to **Settings → Environment Variables**. Use separate test values for a test deployment with authorized isolated data. For Production, generate one stable P-256 VAPID pair in a private terminal with `npx --no-install web-push generate-vapid-keys --json`. Generate a 64-character scheduler secret with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Keep the values in your password manager and enter them directly in the services that need them.
+2. Add the four variables to the intended environment. Leave all four without a `VITE_` prefix. [Vercel environment variables](https://vercel.com/docs/environment-variables) · [Vercel secret settings](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+
+   | Name | Value | Vercel setting |
+   |---|---|---|
+   | `VAPID_PUBLIC_KEY` | Generated public key | Config |
+   | `VAPID_PRIVATE_KEY` | Matching private key | Secret |
+   | `VAPID_SUBJECT` | `mailto:` followed by a monitored project contact address | Config |
+   | `ICS_CRON_SECRET` | Generated 64-character hex string | Secret |
+
+3. Have the project owner approve and release a build containing the reminder fix after the variables are saved. Existing deployments retain their original environment. On the configured deployment, an unauthenticated request to `/api/reminder-job` should return JSON HTTP `401`. JSON HTTP `503` with `Scheduled reminders are unavailable.` means the handler loaded and its configuration check failed. A Vercel `FUNCTION_INVOCATION_FAILED` requires the deployment's runtime logs. [Vercel function logs](https://vercel.com/docs/functions/logs)
+
+### cron-job.org configuration
+
+1. In the console, create a job for the approved HTTPS origin ending in `/api/reminder-job`. The production URL is `https://ics-phere.vercel.app/api/reminder-job`. Set it to every minute in `Asia/Manila`. Keep automatic execution disabled during setup.
+2. In the advanced request settings choose `POST`, leave the body empty, and add an `Authorization` header whose value is `Bearer ` followed by the exact `ICS_CRON_SECRET`. Run a manual test on the authorized test origin first. HTTP `200` with `scannedAll: true` and `attempted: 0` confirms the scheduler can reach the handler and the handler scanned the queue. A delivery needs an eligible class and a subscribed device. Check that the run fits the scheduler's timeout before enabling automatic execution. [Creating cron jobs](https://docs.cron-job.org/creating-cron-jobs.html) · [Scheduler timeout](https://cron-job.org/en/faq/)
+
+### Controlled end-to-end test
+
+1. Use an authorized, isolated test setup with one synthetic approved student, one subscribed device, and a class on the test student's effective schedule. Keep live registration records outside the test. Use a supported browser on the test HTTPS origin. Choose a class starting a few minutes ahead in `Asia/Manila` with a five-minute lead time.
+2. In **My Schedule → Class reminders**, turn on dashboard reminders, choose five minutes, and save. Reload and check both settings. Open the dashboard and confirm **Class soon** appears for the intended class. Enable browser reminders, grant permission, and confirm `/sw.js` is active. Keep the browser running with the tab in the background.
+3. Within the lead window and before class starts, run the test job once. Record the time in Philippine time, the HTTP result, and aggregate counters. Expect `attempted: 1`, `delivered: 1`, and `scannedAll: true`. Verify one device notification with the generic reminder text. Click it and confirm it opens **My Schedule**. The delivery counter records provider acceptance. The visible device notification confirms receipt.
+4. Run the job again before class starts. Expect zero new attempts or deliveries for that occurrence and no duplicate notification. Disable browser reminders through **My Schedule**, then confirm the subscription is gone and the test device receives no alert for a later eligible occurrence. Pause the test job and restore the test account's reminder preferences.

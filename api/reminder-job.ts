@@ -1,17 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createRequire } from 'node:module'
+import webPush from 'web-push'
 import { api, RequestError, serviceClient } from '../server/request.ts'
 import { pushEndpoint, vapidDetails } from '../server/pushSettings.ts'
 import type { Subject } from '../src/lib/registration.ts'
 import { upcomingMeetings, type ScheduleCorrections } from '../src/lib/studentSchedule.ts'
 
-type Vapid = NonNullable<ReturnType<typeof vapidDetails>>
-type PushSubscription = { endpoint: string; keys: { p256dh: string; auth: string } }
-const webPush = createRequire(import.meta.url)('web-push') as {
-  sendNotification(subscription: PushSubscription, payload: string, options: {
-    vapidDetails: Vapid; TTL: number; timeout: number; topic: string
-  }): Promise<unknown>
-}
 type SubscriptionRow = {
   id: string; user_id: string; endpoint: string; p256dh: string; auth: string
   users: { auth_user_id: string }
