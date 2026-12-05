@@ -13,11 +13,14 @@ import { ThemeSelect } from './components/ThemeSelect'
 import { Onboarding, Verification } from './pages/ApplicantScreens'
 import type { RegistrationReceipt } from './pages/RegistrationSubmission'
 import { useRegistrationAccount } from './hooks/useRegistrationAccount'
+import { AcademicResources, AdminResources } from './pages/AcademicResources'
+import { EnrollmentGuides } from './pages/EnrollmentGuides'
 
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 const AdminAnnouncements = lazy(() => import('./pages/AdminAnnouncements'))
 const RegistrationReview = lazy(() => import('./pages/RegistrationReview'))
 const ApprovedSchedule = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.ApprovedSchedule })))
+const UpcomingClasses = lazy(() => import('./pages/ApprovedSchedule').then(module => ({ default: module.UpcomingClasses })))
 
 function App() {
   const auth = useAuth()
@@ -136,6 +139,8 @@ function App() {
     <Suspense fallback={<p role="status">Loading administration…</p>}>
       {screen.path === '/admin' && <AdminDashboard key={userId} token={auth.session?.access_token || ''} />}
       {screen.path === '/admin/announcements' && <AdminAnnouncements />}
+      {screen.path === '/admin/resources' && <AdminResources key={userId} token={auth.session?.access_token || ''} />}
+      {screen.path === '/admin/enrollment' && <EnrollmentGuides key={userId} admin token={auth.session?.access_token} />}
       {screen.path === '/admin/registrations' && <RegistrationReview key={userId} auth={auth}
         requestedId={new URLSearchParams(location.search).get('application')} />}
     </Suspense>
@@ -156,19 +161,22 @@ function App() {
 
   let studentContent = <StudentScreen key={screen.path} path={screen.path} auth={auth} preview={screen.preview} />
   if (screen.preview && screen.path === '/profile') studentContent = <ApprovedProfile key="preview" preview />
-  if (!screen.preview && approved && application && auth.session) {
+  if (!screen.preview && approved && application?.status === 'approved' && auth.session) {
     if (screen.path === '/profile') studentContent = <ApprovedProfile key={auth.session.user.id} application={application}
       email={auth.session.user.email} token={auth.session.access_token} preferredName={account?.preferredName} refresh={registration.refresh} />
     if (screen.path === '/dashboard') studentContent = <ApprovedDashboard application={application} preferredName={account?.preferredName}
-      announcements={<DashboardAnnouncements auth={auth} />} />
-    if (screen.path === '/schedule') studentContent = <ApprovedSchedule application={application} />
+      upcoming={<UpcomingClasses application={application} token={auth.session.access_token} />} announcements={<DashboardAnnouncements auth={auth} />} />
+    if (screen.path === '/schedule') studentContent = <ApprovedSchedule application={application} token={auth.session.access_token} />
+    if (screen.path === '/resources') studentContent = <AcademicResources key={userId} token={auth.session.access_token}
+      subjects={application.academic.subjects.map(subject => subject.code)} />
+    if (screen.path === '/enrollment') studentContent = <EnrollmentGuides key={userId} token={auth.session.access_token} />
   }
 
   return <StudentLayout auth={auth} path={screen.path} preview={screen.preview}>
     <Suspense fallback={<p role="status">Loading your academic information…</p>}>
       {studentContent}
     </Suspense>
-    <HelpChat key={screen.path} />
+    <HelpChat key={screen.path} token={!screen.preview && approved ? auth.session?.access_token : undefined} />
   </StudentLayout>
 }
 

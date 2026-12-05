@@ -58,21 +58,32 @@ test('API rejects another project and missing schema without reporting successfu
   assert.equal((await server({schemaError:true}).request()).status,503)
 })
 test('approved application requires a persisted ACTIVE STUDENT account',async()=>{
-  const application={status:'approved',personal,academic}
+  const application={status:'approved',personal,academic,original:{programCode:'BSINFOTECH'}}
   for (const account of [null, {role:'STUDENT',status:'RESTRICTED'}, {role:'STUDENT',status:'DEACTIVATED'}, {role:'OTHER',status:'ACTIVE'}, {role:'ADMIN',status:'ACTIVE'}]) {
     const {body}=await server({application,account}).request()
     assert.equal(body.application.status,'deactivated')
+    assert.deepEqual(body.application.personal,{studentNumber:personal.studentNumber})
+    assert.equal(body.application.academic,undefined)
+    assert.equal(body.application.original,undefined)
     assert.equal(body.role,account?.role==='ADMIN' ? 'ADMIN' : 'STUDENT')
   }
-  assert.equal((await server({application:{...application},account:{role:'STUDENT',status:'ACTIVE'}}).request()).body.application.status,'approved')
+  const {body}=await server({application,account:{role:'STUDENT',status:'ACTIVE'}}).request()
+  assert.deepEqual(body.application,application)
 })
 
 test('applicant status and rejection feedback remain available without student access', async () => {
   for (const status of ['pending', 'rejected', 'deactivated']) {
-    const application = { status, personal, review_reason: status === 'rejected' ? 'Please submit a clearer registration form.' : null }
-    const result = await server({ application, account: { role: 'STUDENT', status: 'RESTRICTED' } }).request()
-    assert.equal(result.status, 200)
-    assert.deepEqual(result.body.application, application)
+    const application = { id: 'synthetic', version: 2, status, personal, academic, original: { programCode: 'BSINFOTECH' },
+      submitted_at: '2026-01-01', reviewed_at: status === 'pending' ? null : '2026-01-02',
+      review_reason: status === 'rejected' ? 'Please submit a clearer registration form.' : null }
+    for (const accountStatus of ['ACTIVE', 'RESTRICTED']) {
+      const result = await server({ application, account: { role: 'STUDENT', status: accountStatus } }).request()
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.body.application, {
+        id: application.id, version: application.version, status, personal: { studentNumber: personal.studentNumber },
+        submitted_at: application.submitted_at, reviewed_at: application.reviewed_at, review_reason: application.review_reason,
+      })
+    }
   }
 })
 
@@ -99,6 +110,7 @@ function profileServer() {
     if (!scoped) assert.equal(key, 'synthetic-server-key')
     const database = {
       from(table) {
+        assert.equal(scoped, false, 'The student client only calls the approval predicate.')
         const filters = new Map()
         let fields
         return {
@@ -107,11 +119,11 @@ function profileServer() {
           async maybeSingle() {
             assert.ok(filters.has('auth_user_id'))
             const student = students.find(candidate => candidate.user.id === filters.get('auth_user_id'))
-            if (scoped) {
+            if (fields.includes('document_path')) {
               assert.equal(table, 'registration_applications')
               assert.deepEqual(fields, ['document_path'])
               assert.equal(filters.get('status'), 'approved')
-              if (student?.token !== await options.accessToken() || student?.application?.status !== 'approved') return { data: null }
+              if (student?.application?.status !== 'approved') return { data: null }
             }
             const row = table === 'users' ? student?.account : student?.application
             return { data: row ? Object.fromEntries(fields.filter(field => field in row).map(field => [field, row[field]])) : null }

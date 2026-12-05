@@ -1,0 +1,171 @@
+// Headless browser workflow with synthetic API data. Never connects to live Supabase.
+import assert from 'node:assert/strict'
+
+const origin = process.env.ICS_TEST_ORIGIN || 'http://127.0.0.1:5179'
+const pages = await (await fetch('http://127.0.0.1:9228/json')).json()
+const socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl)
+await new Promise((resolve, reject) => {
+  socket.addEventListener('open', resolve, { once: true })
+  socket.addEventListener('error', reject, { once: true })
+})
+let sequence = 0
+const waiting = new Map()
+socket.addEventListener('message', event => {
+  const message = JSON.parse(event.data)
+  const entry = waiting.get(message.id)
+  if (entry) {
+    waiting.delete(message.id)
+    if (message.error) entry.reject(new Error(message.error.message))
+    else entry.resolve(message.result)
+  }
+})
+function call(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++sequence
+    waiting.set(id, { resolve, reject })
+    socket.send(JSON.stringify({ id, method, params }))
+  })
+}
+async function evaluate(expression) {
+  const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+  return result.result.value
+}
+async function until(expression) {
+  for (let i = 0; i < 120; i++) {
+    if (await evaluate(`Boolean(${expression})`)) return
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw new Error(`Timed out: ${expression}`)
+}
+const click = label => evaluate(`Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === ${JSON.stringify(label)}).click()`)
+const show = screen => evaluate(`window.mvpFixture.show(${JSON.stringify(screen)})`)
+const write = (selector, value) => evaluate(`window.mvpFixture.write(${JSON.stringify(selector)}, ${JSON.stringify(value)})`)
+
+try {
+  await call('Page.enable')
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
+  await call('Page.navigate', { url: `${origin}/preview/resources` })
+  await until('document.querySelector("h1")?.textContent === "Academic resources" && !document.getElementById("boot-splash")')
+  await evaluate(`(async () => {
+    const dependency = (name) => performance.getEntriesByType('resource').map(item => item.name).find(url => new URL(url).pathname.endsWith('/' + name));
+    const reactModule = await import(dependency('react.js'));
+    const react = reactModule.default || reactModule;
+    const domModule = await import(dependency('react-dom_client.js'));
+    const { createRoot } = domModule.default || domModule;
+    const { AcademicResources, AdminResources } = await import('/src/pages/AcademicResources.tsx');
+    const { EnrollmentGuides } = await import('/src/pages/EnrollmentGuides.tsx');
+    const { ApprovedSchedule } = await import('/src/pages/ApprovedSchedule.tsx');
+    const { HelpChat } = await import('/src/components/HelpChat.tsx');
+    const rootElement = document.getElementById('root');
+    rootElement.remove();
+    const host = document.createElement('main');
+    host.className = 'page-width';
+    document.body.append(host);
+    const root = createRoot(host);
+    const token = 'synthetic-fixture';
+    const resources = [
+      { id: 'one', title: 'Course PDF', category: 'Handouts', description: 'Synthetic', subject: 'TEST101', resource_type: 'file', status: 'published' },
+      { id: 'two', title: 'Department link', category: 'Reference', description: '', subject: null, resource_type: 'link', status: 'published', external_url: 'https://example.invalid/' },
+    ];
+    const subjects = [
+      { code: 'TEST101', description: 'Fixture class', units: '3.00', section: 'ICS-01', schedule: 'M 9:00a - 10:00a', classroom: 'R1' },
+      { code: 'TEST102', description: 'Second class', units: '3.00', section: 'ICS-01', schedule: 'M 10:00a - 11:00a', classroom: 'R2' },
+    ];
+    let correction = {};
+    const calls = [];
+    window.fetch = async (url, options) => {
+      const path = new URL(url, location.origin).pathname;
+      const body = options?.body ? JSON.parse(options.body) : null;
+      if (body) calls.push({ path, body });
+      let result;
+      if (path === '/api/resources') {
+        if (body?.action === 'save') resources.push({ ...body, id: 'new-file' });
+        result = body?.action === 'download' ? { url: 'https://example.invalid/signed-download' } : { resources };
+      } else if (path === '/api/enrollment') {
+        result = { guides: [{ id: 'guide', academic_term: 'Synthetic term', title: 'Enrollment procedure', instructions: 'Read the official guide.', requirements: 'Current COR', official_url: 'https://example.invalid/guide' }] };
+      } else if (path === '/api/schedule') {
+        if (body) correction = { [body.index]: { schedule: body.schedule, classroom: body.classroom } };
+        result = { corrections: correction, revision: Number(Boolean(Object.keys(correction).length)) };
+      } else if (path === '/api/reminders') {
+        result = { inApp: false, leadMinutes: 15, publicKey: null };
+      } else if (path === '/api/assistant') {
+        result = { answer: 'Synthetic guided explanation.', source: 'ai' };
+      } else throw new Error('Unexpected fixture request: ' + path);
+      return Response.json(result);
+    };
+    window.mvpFixture = {
+      calls,
+      write(selector, value) {
+        const input = document.querySelector(selector);
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, value);
+        input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+      },
+      show(screen) {
+        const view = {
+          student: react.createElement(AcademicResources, { token, subjects: ['TEST101'] }),
+          admin: react.createElement(AdminResources, { token }),
+          enrollment: react.createElement(EnrollmentGuides, { token }),
+          schedule: react.createElement(ApprovedSchedule, { token, application: { academic: { subjects, schoolYearSemester: 'Synthetic term', totalUnits: '6.00' } } }),
+          help: react.createElement(HelpChat, { token }),
+        };
+        root.render(view[screen]);
+      }
+    };
+    window.mvpFixture.show('student');
+  })()`)
+  await until('document.body.innerText.includes("Course PDF")')
+  assert.equal(await evaluate('document.body.innerText.includes("Department link")'), false)
+  await click('All Resources')
+  await until('document.body.innerText.includes("Department link")')
+  await click('Get download link')
+  await until('document.querySelector("a[href$=signed-download]")')
+
+  await show('admin')
+  await until('document.querySelector(".registration-panel form, form.registration-panel")')
+  await write('form input[maxlength="150"]', 'Added resource')
+  await write('form input[maxlength="80"]', 'Fixture category')
+  await write('form input[type="url"]', 'https://example.invalid/new')
+  await click('Save resource')
+  await until('document.body.innerText.includes("Resource saved.")')
+  assert.equal(await evaluate('window.mvpFixture.calls.find(call => call.body.action === "save").body.title'), 'Added resource')
+
+  await show('enrollment')
+  await until('document.body.innerText.includes("Current COR")')
+
+  await show('schedule')
+  await until('Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Correct TEST101")')
+  await click('Correct TEST101')
+  await write('form input[maxlength="200"]', 'M 10:30a - 11:30a')
+  await until('document.body.innerText.includes("I acknowledge the overlap with TEST102")')
+  assert.equal(await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "Save correction").disabled'), true)
+  await evaluate('document.querySelector(".scanner-edit-confirmation input:not([name])").click()')
+  await click('Save correction')
+  await until('document.body.innerText.includes("Schedule correction saved.")')
+  assert.equal(await evaluate('window.mvpFixture.calls.find(call => call.path === "/api/schedule").body.acknowledgeOverlap'), true)
+
+  const savedPreference = await evaluate('window.icsphereTheme.getPreference()')
+  for (const [preference, color] of [['light', '#F5F7FA'], ['dark', '#111B30']]) {
+    await evaluate(`window.icsphereTheme.setPreference(${JSON.stringify(preference)})`)
+    assert.equal((await evaluate('getComputedStyle(document.documentElement).getPropertyValue("--background").trim()')).toUpperCase(), color)
+  }
+  assert.match(await evaluate('getComputedStyle(document.documentElement).getPropertyValue("--font-family-sans")'), /Hanken Grotesk/)
+  assert.match(await evaluate('getComputedStyle(document.documentElement).getPropertyValue("--font-family-heading")'), /Montserrat/)
+  await evaluate(`window.icsphereTheme.setPreference(${JSON.stringify(savedPreference)})`)
+  for (const width of [320, 768, 1440]) {
+    await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 700 })
+    assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, `horizontal overflow at ${width}px`)
+  }
+  await show('help')
+  await until('document.querySelector(".help-chat-toggle")')
+  await evaluate('document.querySelector(".help-chat-toggle").click()')
+  await click('My Schedule')
+  await click('Explain this topic')
+  await until('document.body.innerText.includes("Synthetic guided explanation.")')
+  console.log('Browser MVP passed resource filtering/download links, administrator resource save, guides, schedule overlap/correction, responsive layouts, and guided help with mocked APIs.')
+} finally {
+  await call('Emulation.clearDeviceMetricsOverride')
+  await call('Emulation.setEmulatedMedia', { features: [] })
+  await call('Page.navigate', { url: `${origin}/preview/onboarding` })
+  socket.close()
+}

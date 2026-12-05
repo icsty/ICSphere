@@ -53,6 +53,8 @@ export default function AdminDashboard({ token }: { token: string }) {
             Create, edit, publish, and manage academic announcements.
           </span>
         </a>
+        <a href="/admin/resources"><strong>Manage academic resources</strong><span>Publish files and links for student courses.</span></a>
+        <a href="/admin/enrollment"><strong>Manage enrollment guides</strong><span>Publish procedures and requirements by term.</span></a>
       </section>
     </>
   )

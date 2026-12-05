@@ -527,10 +527,8 @@
 .announcement-editor input:focus-visible,
 .announcement-editor textarea:focus-visible,
 .announcement-editor select:focus-visible {
-  outline: none;
-  border-color: var(--accent, #64748b);
-  box-shadow: 0 0 0 3px
-    color-mix(in srgb, var(--accent, #64748b) 16%, transparent);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .announcement-editor-options {
@@ -664,6 +662,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .help-chat-window { animation: none; }
+  .help-chat-toggle { transition: none; }
   .announcement-admin-item,
   .announcement-editor input,
   .announcement-editor textarea,

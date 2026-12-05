@@ -1,49 +1,19 @@
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MessageCircle, X, ArrowLeft, ArrowUpRight } from 'lucide-react'
+import { helpTopics } from '../lib/helpTopics'
+import { portalApi } from '../lib/portalApi'
 
-type HelpTopic = {
-  title: string
-  answer: string
-  page: string
-}
+type HelpTopic = typeof helpTopics[number]
 
-const topics: HelpTopic[] = [
-  {
-    title: 'Dashboard',
-    answer:
-      'Your dashboard gives you an overview of your academic activities, including your classes and important university updates.',
-    page: 'dashboard',
-  },
-  {
-    title: 'Enrollment',
-    answer:
-      'The Enrollment Guide provides information about university enrollment procedures. Please follow official RTU announcements for requirements and schedules.',
-    page: 'enrollment',
-  },
-  {
-    title: 'Announcements',
-    answer:
-      'Visit Announcements to view important academic updates and department notices published for students.',
-    page: 'announcements',
-  },
-  {
-    title: 'My Profile',
-    answer:
-      'Your profile contains your account identity and verified academic information. Some details will become available after registration verification.',
-    page: 'profile',
-  },
-  {
-    title: 'My Schedule',
-    answer:
-      'Your class schedule will display the subjects, class times, and classrooms from your approved registration information.',
-    page: 'schedule',
-  },
-]
-
-export function HelpChat() {
+export function HelpChat({ token }: { token?: string }) {
   const [isOpen, setIsOpen] = useState(false)
   const [selectedTopic, setSelectedTopic] = useState<HelpTopic | null>(null)
+  const [answers, setAnswers] = useState<Partial<Record<HelpTopic['page'], { answer?: string; source?: string }>>>({})
+  const explanation = selectedTopic ? answers[selectedTopic.page] : undefined
+  const opener = useRef<HTMLButtonElement>(null)
+  const closer = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (isOpen) closer.current?.focus() }, [isOpen])
 
   const isPreview = window.location.pathname.startsWith('/preview')
   const pagePrefix = isPreview ? '/preview' : ''
@@ -54,10 +24,20 @@ export function HelpChat() {
 
   function closeChat() {
     setIsOpen(false)
+    opener.current?.focus()
   }
 
   function goBack() {
     setSelectedTopic(null)
+  }
+
+  async function explain(topic: HelpTopic) {
+    if (!token) return
+    setAnswers(current => ({ ...current, [topic.page]: {} }))
+    try {
+      const result = await portalApi<{ answer: string; source: string }>('assistant', token, { topic: topic.page })
+      setAnswers(current => ({ ...current, [topic.page]: result }))
+    } catch { setAnswers(current => ({ ...current, [topic.page]: { answer: topic.answer, source: 'guide' } })) }
   }
 
   return (
@@ -67,6 +47,7 @@ export function HelpChat() {
           className="help-chat-window"
           role="dialog"
           aria-label="ICSphere Help"
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeChat() } }}
         >
           <header className="help-chat-header">
             <div className="help-chat-brand">
@@ -81,6 +62,7 @@ export function HelpChat() {
             </div>
 
             <button
+              ref={closer}
               type="button"
               className="help-chat-close"
               onClick={closeChat}
@@ -105,7 +87,9 @@ export function HelpChat() {
                 </div>
 
                 <div className="help-chat-message">
-                  {selectedTopic.answer}
+                  <div aria-live="polite">{explanation?.answer ?? selectedTopic.answer}</div>
+                  {explanation?.source === 'ai' &&
+                    <small>AI explanation. Use the linked portal page for official information.</small>}
 
                   <a
                     className="help-chat-page-link"
@@ -115,6 +99,9 @@ export function HelpChat() {
                     <ArrowUpRight size={15} />
                   </a>
                 </div>
+                {token && !explanation && <button className="text-button" type="button"
+                  onClick={() => void explain(selectedTopic)}>Explain this topic</button>}
+                {explanation && !explanation.answer && <p role="status">Preparing an explanation…</p>}
 
                 <button
                   type="button"
@@ -127,7 +114,7 @@ export function HelpChat() {
               </>
             ) : (
               <div className="help-chat-topics">
-                {topics.map(topic => (
+                {helpTopics.map(topic => (
                   <button
                     type="button"
                     key={topic.title}
@@ -148,6 +135,7 @@ export function HelpChat() {
       )}
 
       <button
+        ref={opener}
         type="button"
         className="help-chat-toggle"
         onClick={isOpen ? closeChat : openChat}

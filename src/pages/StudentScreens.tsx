@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react'
+import { portalApi } from '../lib/portalApi'
+import { AcademicResources } from './AcademicResources'
+import { EnrollmentGuides } from './EnrollmentGuides'
 import type { ReactNode } from 'react'
 import type { AuthState } from '../hooks/useAuth'
 import { Onboarding, Verification } from './ApplicantScreens'
@@ -41,6 +44,8 @@ type Announcement = {
   status: 'draft' | 'published'
   created_at: string
   published_at?: string | null
+  external_url?: string | null
+  attachment_resource_id?: string | null
 }
 
 function useAnnouncements(accessToken: string | undefined) {
@@ -99,7 +104,24 @@ function useAnnouncements(accessToken: string | undefined) {
   return { announcements, loading, error }
 }
 
-function AnnouncementCards({ announcements, heading: Heading }: { announcements: Announcement[]; heading: 'h2' | 'h3' }) {
+function AnnouncementAttachment({ id, token }: { id: string; token?: string }) {
+  const [download, setDownload] = useState<{ url?: string; error?: string; loading?: boolean }>()
+  async function load() {
+    if (!token) return
+    setDownload({ loading: true })
+    try { setDownload(await portalApi<{ url: string }>('resources', token, { action: 'download', id })) }
+    catch (error) { setDownload({ error: error instanceof Error ? error.message : 'The attachment is unavailable.' }) }
+  }
+  return <div>
+    {download?.url ? <a className="text-link" href={download.url} onClick={() => setTimeout(() => setDownload(undefined), 0)}>Download attachment</a> :
+      <button type="button" className="text-button" disabled={download?.loading} onClick={() => void load()}>
+        {download?.loading ? 'Preparing attachment…' : 'Get attachment'}
+      </button>}
+    {download?.error && <p role="alert">{download.error}</p>}
+  </div>
+}
+
+function AnnouncementCards({ announcements, heading: Heading, token }: { announcements: Announcement[]; heading: 'h2' | 'h3'; token?: string }) {
   return <div className="announcement-list">
     {announcements.map(announcement => <article className="announcement-card" key={announcement.id}>
       <div className="section-title-row">
@@ -107,6 +129,8 @@ function AnnouncementCards({ announcements, heading: Heading }: { announcements:
         <span className={`priority-${announcement.priority}`}>{announcement.priority}</span>
       </div>
       <p>{announcement.message}</p>
+      {announcement.external_url?.startsWith('https://') && <a className="text-link" href={announcement.external_url} target="_blank" rel="noopener noreferrer">Open related link</a>}
+      {announcement.attachment_resource_id && <AnnouncementAttachment id={announcement.attachment_resource_id} token={token} />}
       <p className="muted">Published {new Date(announcement.published_at || announcement.created_at).toLocaleDateString('en-PH', {
         year: 'numeric', month: 'long', day: 'numeric',
       })}</p>
@@ -123,7 +147,7 @@ export function DashboardAnnouncements({ auth }: { auth: AuthState }) {
     </div>
     {loading ? <p role="status">Loading announcements…</p>
       : error ? <p role="alert">{error}</p>
-      : announcements.length ? <AnnouncementCards announcements={announcements.slice(0, 3)} heading="h3" />
+      : announcements.length ? <AnnouncementCards announcements={announcements.slice(0, 3)} heading="h3" token={auth.session?.access_token} />
       : <p>No published announcements yet.</p>}
   </section>
 }
@@ -198,7 +222,7 @@ function Announcements({ auth }: { auth: AuthState }) {
         >
           Only administrator-published announcements are shown here.
         </EmptyState>
-      ) : <AnnouncementCards announcements={filteredAnnouncements} heading="h2" />}
+      ) : <AnnouncementCards announcements={filteredAnnouncements} heading="h2" token={auth.session?.access_token} />}
 
       {(search || filter !== 'All priorities') && (
         <button
@@ -216,73 +240,6 @@ function Announcements({ auth }: { auth: AuthState }) {
 }
 
 
-function Enrollment() {
-  return (
-    <>
-      <PageHeading
-        title="Enrollment Guide"
-        description="Access the official university enrollment procedure and guidance for the academic term."
-      />
-
-      <div className="screen-columns">
-        <section>
-          <h2>Enrollment procedure</h2>
-
-          <div className="enrollment-video">
-            <div className="video-placeholder">
-              <div className="video-play-icon">
-                <span>▶</span>
-              </div>
-              <p>Official enrollment video</p>
-              <span>Video coming soon</span>
-            </div>
-
-            <div className="video-controls">
-              <button type="button" disabled aria-label="Play video">▶</button>
-              <div className="video-progress">
-                <div />
-              </div>
-              <span>00:00 / 00:00</span>
-              <span>🔊</span>
-              <span>⛶</span>
-            </div>
-          </div>
-
-          <h3>Enrollment video guide</h3>
-          <p>
-            The official university enrollment procedure video will be
-            available here once published.
-          </p>
-        </section>
-
-        <aside className="context-panel">
-          <h2>Enrollment information</h2>
-          <p>
-            Follow the official university announcements for enrollment
-            schedules, requirements, and procedures.
-          </p>
-          <p>
-            ICSphere provides enrollment guidance. Actual enrollment
-            transactions are handled through the university's official
-            processes.
-          </p>
-        </aside>
-      </div>
-    </>
-  )
-}
-
-
-function Resources() {
-  const [tab, setTab] = useState('My subjects')
-  const [search, setSearch] = useState('')
-  return <><PageHeading title="Academic resources" description="Browse subject materials and the administrator-managed resource library." />
-    <div className="screen-toolbar"><div className="segmented-control" role="group" aria-label="Resource collection">{['My subjects', 'All resources'].map(item => <button key={item} aria-pressed={tab === item} onClick={() => setTab(item)}>{item}</button>)}</div><label className="search-field">Search resources<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Subject, title, or keyword" /></label></div>
-    <EmptyState title={search ? 'No connected resources match your search' : tab === 'My subjects' ? 'Your subject resources will appear here' : 'The resource library is not connected yet'}>{tab === 'My subjects' ? 'Resources can be matched to your enrolled subjects after your schedule and the resource library are connected.' : 'Administrator-published resources will be available to browse here.'}</EmptyState>
-    {search && <button className="text-button" onClick={() => setSearch('')}>Clear search</button>}
-  </>
-}
-
 export function StudentScreen({ path, auth, preview }: { path: string; auth: AuthState; preview: boolean }) {
   switch (path) {
     case '/onboarding': return <Onboarding auth={auth} preview={preview} />
@@ -290,8 +247,8 @@ export function StudentScreen({ path, auth, preview }: { path: string; auth: Aut
     case '/dashboard': return preview ? <ApprovedDashboard preview /> : null
     case '/schedule': return <Schedule />
     case '/announcements': return <Announcements auth={auth} />
-    case '/enrollment': return <Enrollment />
-    case '/resources': return <Resources />
+    case '/enrollment': return <EnrollmentGuides token={preview ? undefined : auth.session?.access_token} />
+    case '/resources': return <AcademicResources token={preview ? undefined : auth.session?.access_token} />
     default: return null
   }
 }

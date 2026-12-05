@@ -11,6 +11,8 @@ export const adminPages = [
   { path: '/admin', label: 'Dashboard' },
   { path: '/admin/registrations', label: 'Registration review' },
   { path: '/admin/announcements', label: 'Manage announcements' },
+  { path: '/admin/resources', label: 'Manage resources' },
+  { path: '/admin/enrollment', label: 'Manage enrollment' },
 ] as const
 
 export function readRoute(pathname: string) {

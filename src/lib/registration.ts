@@ -37,9 +37,14 @@ export type Application = {
     document_path?: string;
     manual_submission_id?: string | null;
 };
+type ApplicationStatus = Pick<Application, 'id' | 'version' | 'submitted_at' | 'reviewed_at' | 'review_reason'> & {
+    status: Exclude<AccountStatus, 'approved'>;
+    personal: Pick<PersonalDetails, 'studentNumber'>;
+};
+type ApprovedApplication = Application & { status: 'approved' };
 export type RegistrationAccount = {
     role: 'STUDENT' | 'ADMIN';
-    application: Application | null;
+    application: ApplicationStatus | ApprovedApplication | null;
     preferredName?: string;
 };
 export type RegistrationQueue = {

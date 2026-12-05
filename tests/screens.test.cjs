@@ -13,6 +13,7 @@ function load(file, globals = {}) {
   }).outputText
   const exported = {}
   function localRequire(name) {
+    if (name === '../lib/supabase') return { supabase: null }
     if (name.startsWith('.')) {
       const target = path.resolve(path.dirname(file), name)
       const source = [target, `${target}.ts`, `${target}.tsx`].find(candidate => fs.existsSync(candidate))
@@ -108,7 +109,7 @@ test('institutional accounts open the scanner without a personal-details step', 
   assert.doesNotMatch(html, /<form|registration-steps|Personal details|Google account|<dt>Program<\/dt>|BSINFOTECH|Continue to scanner|Application submitted|Application approved/)
 })
 
-function renderScanReview(overrides = {}, scheduleStatus = 'pending', submission) {
+function renderScanReview(overrides = {}, scheduleStatus = 'pending', submission, expectedNumber = '2026-000011') {
   const field = (value, rawText = value) => ({ value, rawText, confidence: 0.95 })
   const subject = {
     code: field('TEST101'), description: field('Recovered subject description', 'Recoveredsubject description'),
@@ -124,10 +125,10 @@ function renderScanReview(overrides = {}, scheduleStatus = 'pending', submission
     .map(id => ({ id, passed: true, reason: 'Check passed.' }))
     .concat({ id: 'labels', passed: false, reason: 'Check missing registration fields.' })
   const result = {
-    isValid: true, confidence: 0.95, checks, extracted: { subjects: [subject] },
+    isValid: true, confidence: 0.95, checks, extracted: { subjects: [subject], studentNumber: field(expectedNumber) },
     failureReasons: ['Check missing registration fields.'], unassignedRows: 0, unassignedMeetingReadings: [], tableArtifactReadings: [], ...overrides,
   }
-  return renderToStaticMarkup(createElement(RegistrationScanResults, { result, file: {}, onReset() {}, submission }))
+  return renderToStaticMarkup(createElement(RegistrationScanResults, { result, file: {}, onReset() {}, submission, expectedNumber }))
 }
 
 test('valid pending and unassigned statuses and a recovered description render without review warnings', () => {
@@ -198,6 +199,7 @@ test('saved meeting display labels independent N/A fields and preserves ambiguou
 test('registration confirmation receives split name fields and keeps the raw OCR name available', () => {
   const html = renderScanReview({ extracted: {
     subjects: [], studentName: { value: 'CUNANAN, JADE ALLOSADA', rawText: 'CUNANAN, JADEALLOSADA', confidence: 0.96 },
+    studentNumber: { value: '2026-000011', rawText: '2026-000011', confidence: 0.99 },
   } }, 'pending', {
     email: '2026-000011@rtu.edu.ph', token: 'synthetic', eligible: true, previousApplication: null,
     onConfirmed() {}, onLockChange() {},
@@ -210,6 +212,23 @@ test('registration confirmation receives split name fields and keeps the raw OCR
   assert.match(html, /These name fields match my registration form/)
 })
 
+test('submission requires the original RTU form, BSIT and matching identity checks', () => {
+  const submission = {
+    email: '2026-000011@rtu.edu.ph', token: 'synthetic', eligible: true, previousApplication: null,
+    onConfirmed() {}, onLockChange() {},
+  }
+  const criticalChecks = ['university', 'form', 'program', 'identity']
+  for (const failed of criticalChecks) {
+    const checks = criticalChecks.map(id => ({ id, passed: id !== failed, reason: `Synthetic ${id} result` }))
+    const html = renderScanReview({ checks }, 'pending', submission)
+    assert.match(html, /Scan another photo showing the RTU form title/)
+    assert.doesNotMatch(html, />Submit for review<|These name fields match my registration form/)
+  }
+  const mismatch = renderScanReview({ extracted: { subjects: [], studentNumber: { value: '2026-000012' } } }, 'pending', submission)
+  assert.doesNotMatch(mismatch, />Submit for review</)
+  const unreadableSchedule = renderScanReview({ isValid: false }, 'review', submission)
+  assert.match(unreadableSchedule, />Submit for review</)
+})
 test('navigation uses browser history and emits route updates without fragments', () => {
   const calls = []
   const events = []
@@ -334,7 +353,8 @@ test('approved profiles show saved account and COR metadata with the same dates 
   assert.match(html, /href="\/schedule"/)
   assert.match(html, /href="\/verification"/)
   assert.doesNotMatch(html, /TEST101|private\/student-original|synthetic-only-token|Year level|Enrollment status/)
-  assert.equal((html.match(/<input\b/g) || []).length, 1)
+  assert.equal((html.match(/<input\b/g) || []).length, 2)
+  assert.match(html, /<input[^>]*type="file"/)
   assert.match(html, /<input[^>]*id="preferred-name"/)
 })
 
