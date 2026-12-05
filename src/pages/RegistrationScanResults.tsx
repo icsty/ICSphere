@@ -190,6 +190,8 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
   const identity = check('identity')
   const recognition = check('ocr')
   const numberStatus = identity && (!identity.passed || expectedNumber) ? identity.reason : ''
+  const formChecks = ['university', 'form', 'program'].map(check)
+  const passedPrescreen = Boolean(expectedNumber && number === expectedNumber && identity?.passed && formChecks.every(item => item?.passed))
   const canEdit = Boolean(name || details.subjects.length || summaryKeys.some(key => details[key]?.value))
   const reviewName = !check('name')?.passed && details.studentName?.value === result.extracted.studentName?.value
   const reviewTerm = !check('term')?.passed && details.schoolYear?.value === result.extracted.schoolYear?.value && details.semester?.value === result.extracted.semester?.value
@@ -201,7 +203,7 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
     return subjectReview(subject, original).length > 0 || subject.meetings.some((meeting, slot) => roomStatus(meeting, original.meetings[slot]) === 'review')
   })
   const warnings = [
-    (!check('university')?.passed || !check('form')?.passed || !check('program')?.passed) && 'Use a clear photo of your RTU BSIT registration form.',
+    ...formChecks.flatMap(item => item && !item.passed ? [item.reason] : []),
     !number && numberStatus,
     recognition?.passed === false && recognition.reason,
     reviewName && 'Check the full name against the form.',
@@ -266,9 +268,11 @@ export default function RegistrationScanResults({ result, file, expectedNumber, 
       </section>}
     </div>
 
-    {submission && <RegistrationSubmission {...submission} file={file} scannedName={details.studentName} onLockChange={locked => {
-      setSubmissionLocked(locked)
-      submission.onLockChange(locked)
-    }} />}
+    {submission && (passedPrescreen
+      ? <RegistrationSubmission {...submission} file={file} scannedName={details.studentName} onLockChange={locked => {
+        setSubmissionLocked(locked)
+        submission.onLockChange(locked)
+      }} />
+      : <p className="scanner-feedback" role="alert">Scan another photo showing the RTU form title, your matching student number, and the BSIT program before submitting.</p>)}
   </section>
 }

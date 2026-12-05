@@ -1,8 +1,10 @@
 {
   "compilerOptions": {
+    "target": "ES2023",
     "types": ["node"],
     "skipLibCheck": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true
   },
   "files": [],
   "references": [

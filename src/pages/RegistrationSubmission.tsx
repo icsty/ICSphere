@@ -39,7 +39,7 @@ function isAccountStatus(value: unknown): value is AccountStatus {
   return value === 'pending' || value === 'approved' || value === 'rejected' || value === 'deactivated'
 }
 
-function matchesPreviousRejection(application: Application, previous: ApplicationSnapshot | null) {
+function matchesPreviousRejection(application: ApplicationSnapshot & { status: AccountStatus }, previous: ApplicationSnapshot | null) {
   return application.status === 'rejected' && previous && application.id === previous.id &&
     application.version === previous.version && application.submitted_at === previous.submitted_at
 }

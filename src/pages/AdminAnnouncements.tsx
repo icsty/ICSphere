@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { supabase } from '../lib/supabase'
+import { portalApi } from '../lib/portalApi'
+import type { Resource } from '../lib/resourceTypes'
 
 type Announcement = {
   id: string
@@ -11,6 +13,8 @@ type Announcement = {
   created_at?: string
   updated_at?: string
   published_at?: string | null
+  external_url?: string | null
+  attachment_resource_id?: string | null
 }
 
 type ApiResult = {
@@ -18,6 +22,7 @@ type ApiResult = {
   announcements?: Announcement[]
   success?: boolean
   error?: string
+  revisions?: { snapshot: Announcement; recorded_at: string }[]
 }
 
 async function getAccessToken() {
@@ -74,6 +79,24 @@ export default function AdminAnnouncements() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [link, setLink] = useState('')
+  const [schedule, setSchedule] = useState('')
+  const [attachment, setAttachment] = useState('')
+  const [files, setFiles] = useState<Resource[]>([])
+  const [filesMore, setFilesMore] = useState(false)
+  const [filesPage, setFilesPage] = useState(0)
+  const [filesError, setFilesError] = useState('')
+  const [history, setHistory] = useState<{ id: string; entries: NonNullable<ApiResult['revisions']> }>()
+
+  async function loadFiles(page: number) {
+    try {
+      const result = await portalApi<{ resources: Resource[]; more: boolean }>(`resources?type=file&page=${page}`, await getAccessToken())
+      setFilesError('')
+      setFiles(current => page ? [...current, ...result.resources] : result.resources)
+      setFilesPage(page)
+      setFilesMore(result.more)
+    } catch (err) { setFilesError(err instanceof Error ? err.message : 'Resource files could not be loaded.') }
+  }
 
   useEffect(() => {
     let active = true
@@ -99,6 +122,7 @@ export default function AdminAnnouncements() {
     }
 
     void loadAnnouncements()
+    void Promise.resolve().then(() => { if (active) void loadFiles(0) })
 
     return () => {
       active = false
@@ -111,6 +135,9 @@ export default function AdminAnnouncements() {
     setMessage('')
     setPriority('regular')
     setStatus('draft')
+    setLink('')
+    setSchedule('')
+    setAttachment('')
   }
 
   async function saveAnnouncement(
@@ -124,11 +151,14 @@ export default function AdminAnnouncements() {
       const action = editingId ? 'update' : 'create'
 
       const result = await requestApi(action, {
-        ...(editingId ? { id: editingId } : {}),
+        ...(editingId ? { id: editingId, updated_at: announcements.find(item => item.id === editingId)?.updated_at } : {}),
         title: title.trim(),
         message: message.trim(),
         priority,
         status,
+        external_url: link,
+        scheduled_at: schedule ? `${schedule}:00+08:00` : null,
+        attachment_resource_id: attachment || null,
       })
 
       if (!result.announcement) {
@@ -163,7 +193,18 @@ export default function AdminAnnouncements() {
     setMessage(item.message)
     setPriority(item.priority)
     setStatus(item.status)
+    setLink(item.external_url || '')
+    setAttachment(item.attachment_resource_id || '')
+    const publishTime = item.published_at ? Date.parse(item.published_at) : 0
+    setSchedule(publishTime > Date.now() ? new Date(publishTime + 8 * 3600000).toISOString().slice(0, 16) : '')
     setError('')
+  }
+
+  async function loadHistory(id: string) {
+    try {
+      const result = await requestApi('revisions', { id })
+      setHistory({ id, entries: result.revisions ?? [] })
+    } catch (err) { setError(err instanceof Error ? err.message : 'Revision history could not be loaded.') }
   }
 
   async function deleteAnnouncement(id: string) {
@@ -268,6 +309,16 @@ export default function AdminAnnouncements() {
         </div>
 
         <div className="announcement-editor-actions">
+          <label>External HTTPS link (optional)<input type="url" value={link} onChange={event => setLink(event.target.value)} /></label>
+          {status === 'published' && <label>Schedule publication (Philippine time)<input type="datetime-local"
+            value={schedule} onChange={event => setSchedule(event.target.value)} /></label>}
+          <label>Published resource file (optional)<select value={attachment} onChange={event => setAttachment(event.target.value)}>
+            <option value="">No attachment</option>
+            {attachment && !files.some(file => file.id === attachment) && <option value={attachment}>Current attachment</option>}
+            {files.map(file => <option value={file.id} key={file.id}>{file.title}</option>)}
+          </select></label>
+          {filesMore && <button type="button" className="text-button" onClick={() => void loadFiles(filesPage + 1)}>Load more files</button>}
+          {filesError && <button type="button" className="text-button" onClick={() => void loadFiles(0)}>Retry loading files</button>}
           <button
             className="primary-button"
             type="submit"
@@ -314,7 +365,17 @@ export default function AdminAnnouncements() {
                   {item.priority} · {item.status}
                 </p>
                 <h3>{item.title}</h3>
-                <p>{item.message}</p>
+                <p className="whitespace-pre-wrap break-words">{item.message}</p>
+                {item.status === 'published' && item.published_at && <p className="muted">
+                  Publication time {new Date(item.published_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })}
+                </p>}
+                <button type="button" className="text-button" onClick={() => void loadHistory(item.id)}>Revision history</button>
+                {history?.id === item.id && <details open><summary>Previous published versions</summary>
+                  {history.entries.length ? <ul>{history.entries.map((entry, index) => <li key={index}>
+                    <p>{new Date(entry.recorded_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila' })} · {entry.snapshot.title}</p>
+                    <p className="whitespace-pre-wrap break-words">{entry.snapshot.message}</p>
+                  </li>)}</ul> : <p>No published revisions recorded.</p>}
+                </details>}
               </div>
 
               <div className="announcement-admin-actions">

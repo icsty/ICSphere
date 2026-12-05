@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { UserRound } from 'lucide-react'
+import { ProfilePhoto } from '../components/ProfilePhoto'
 import { formatRegistrationTimestamp, readOwnRegistrationDocument, registrationRequest, type Application } from '../lib/registration'
 import { recordedText, registeredFullName, registeredProgram } from '../lib/registrationDisplay'
 import { maxPreferredNameLength, validatePreferredName } from '../lib/registrationValidation'
@@ -169,7 +169,7 @@ export default function ApprovedProfile(props: ProfileProps) {
       <h1>My profile</h1>
     </header>
     <div className="profile-header">
-      <div className="profile-avatar" aria-hidden="true">{initials || <UserRound className="ui-icon" />}</div>
+      <ProfilePhoto token={!props.preview && approved ? props.token : undefined} initials={initials} />
       <div className="profile-header-details">
         <p className="profile-name">{fullName || 'Name not recorded'}</p>
         {studentNumber && <p className="font-mono">{studentNumber}</p>}

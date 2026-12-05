@@ -233,8 +233,8 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px;
-  background: var(--surface-secondary, #091f4d);
-  color: #fff;
+  background: var(--ics-navy);
+  color: var(--ics-cloud);
 }
 
 .help-chat-brand {
@@ -293,8 +293,8 @@
   max-width: 95%;
   padding: 12px 14px;
   border-radius: 4px 14px 14px;
-  background: var(--surface-secondary, #091f4d);
-  color: var(--color-white);
+  background: var(--ics-navy);
+  color: var(--ics-cloud);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -322,8 +322,8 @@
   padding: 11px 13px;
   border: 1px solid var(--border, #e5e7eb);
   border-radius: 11px;
-  background: var(--surface-secondary, #091f4d);
-  color: var(--color-white);
+  background: var(--ics-navy);
+  color: var(--ics-cloud);
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -332,8 +332,8 @@
 }
 
 .help-chat-topics button:hover {
-  border-color: #ffffff;
-  background: var(--surface-secondary, #000000);
+  border-color: var(--ics-steel);
+  background: var(--ics-graphite);
 }
 
 .help-chat-page-link {
@@ -528,10 +528,8 @@
 .announcement-editor input:focus-visible,
 .announcement-editor textarea:focus-visible,
 .announcement-editor select:focus-visible {
-  outline: none;
-  border-color: var(--accent, #64748b);
-  box-shadow: 0 0 0 3px
-    color-mix(in srgb, var(--accent, #64748b) 16%, transparent);
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .announcement-editor-options {
@@ -678,7 +676,7 @@
 
 /* Student announcement cards */
 
-.announcement-card {
+.announcement-card--notice {
   padding: 24px;
   margin-bottom: 24px;
   border: 1px solid var(--border);
@@ -687,19 +685,19 @@
   box-shadow: 0 4px 14px rgb(15 23 42 / 5%);
 }
 
-.announcement-card:last-child {
+.announcement-card--notice:last-child {
   margin-bottom: 0;
 }
 
-.announcement-card .section-title-row {
+.announcement-card--notice .section-title-row {
   margin-bottom: 16px;
 }
 
-.announcement-card .announcement-message {
+.announcement-card--notice .announcement-message {
   margin-top: 16px;
 }
 
-.announcement-card > .muted {
+.announcement-card--notice > .muted {
   margin-top: 20px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
@@ -735,6 +733,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .help-chat-window { animation: none; }
+  .help-chat-toggle { transition: none; }
   .announcement-admin-item,
   .announcement-editor input,
   .announcement-editor textarea,

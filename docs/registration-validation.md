@@ -4,6 +4,6 @@ Student email addresses follow the supplied `202X-XXXXXX@rtu.edu.ph` pattern, wh
 
 Names use required last/first names and optional middle name/suffix. Name parts allow 80 characters; suffix allows 20. Normalization preserves legitimate accents, spaces, initials, apostrophes, commas, and hyphens while rejecting markup and hidden controls. Errors use `aria-invalid` and explanatory text.
 
-Academic validation remains available for saved academic data and future submission work. It checks bounded text fields, subject rows, numeric units, and unit totals. It does not establish enrollment or eligibility. BSINFOTECH remains the program identifier; there is no automatic program-field extraction or screening helper.
+Academic validation checks bounded text fields, subject rows, numeric units, and unit totals during administrator review. The local scanner checks the RTU form, the BSINFOTECH program identifier, and the printed student number before normal submission. The administrator verifies the original COR independently.
 
-Identity checks are not account approval. The API verifies sessions against Supabase Auth and administrator roles against persisted account state. Student access requires an approved application and active account. New applications remain paused until document submission is replaced; no form or client boolean can bypass this boundary.
+The API verifies sessions against Supabase Auth and administrator roles against persisted account state. Submitted applications enter pending review. Student access requires an approved application and an active student account. Application status and review feedback remain available after rejection or deactivation.

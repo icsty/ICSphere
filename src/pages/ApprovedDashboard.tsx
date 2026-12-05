@@ -6,7 +6,7 @@ import { recordedText, registeredFullName, registeredProgram } from '../lib/regi
 
 type DashboardProps =
   | { preview: true; application?: never; preferredName?: never }
-  | { preview?: false; application: Application; preferredName?: string; announcements?: ReactNode }
+  | { preview?: false; application: Application; preferredName?: string; announcements?: ReactNode; upcoming?: ReactNode }
 
 const quickAccessCards = [
   { path: '/schedule', title: 'My Schedule', description: 'View your class timetable', Icon: CalendarDays },
@@ -47,6 +47,7 @@ export default function ApprovedDashboard(props: DashboardProps) {
       </dl>
     </header>
 
+    {!props.preview && props.upcoming}
     <section aria-labelledby="dashboard-summary-heading">
       <h2 id="dashboard-summary-heading">Academic summary</h2>
       <dl className="dashboard-summary">

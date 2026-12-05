@@ -102,15 +102,24 @@ export default async function handler(request: RegistrationRequest, response: Se
         if (!admin && (validateInstitutionalEmail(email).error || !user.identities?.some(item => item.provider === 'google')))
             throw new RequestError(403, 'Use your official RTU student Google account to register.');
         if (request.method === 'GET') {
-            const application = await database.from('registration_applications').select('id,status,version,personal,academic,original,submitted_at,reviewed_at,review_reason').eq('auth_user_id', user.id).maybeSingle();
+            const applications = database.from('registration_applications');
+            const query = activeStudent
+                ? applications.select('id,status,version,personal,submitted_at,reviewed_at,review_reason,academic,original')
+                : applications.select('id,status,version,personal,submitted_at,reviewed_at,review_reason');
+            const application = await query.eq('auth_user_id', user.id).maybeSingle();
             if (application.error) throw new RequestError(503, 'Registration could not be loaded. Please try again later.');
             const result = application.data;
-            const applicationForAccount = result?.status === 'approved' && !activeStudent
-                ? { ...result, status: 'deactivated' }
-                : result;
-            const preference = validatePreferredName(user.app_metadata?.[preferredNameKey]);
-            const preferredName = activeStudent && result?.status === 'approved' && !preference.error && preference.value;
-            return send(200, { role: admin ? 'ADMIN' : 'STUDENT', application: applicationForAccount, ...(preferredName ? { preferredName } : {}) });
+            const role = admin ? 'ADMIN' : 'STUDENT';
+            if (activeStudent && result?.status === 'approved') {
+                const preference = validatePreferredName(user.app_metadata?.[preferredNameKey]);
+                return send(200, { role, application: result, ...(!preference.error && preference.value ? { preferredName: preference.value } : {}) });
+            }
+            return send(200, { role, application: result && {
+                id: result.id, version: result.version,
+                status: result.status === 'approved' ? 'deactivated' : result.status,
+                personal: { studentNumber: result.personal?.studentNumber },
+                submitted_at: result.submitted_at, reviewed_at: result.reviewed_at, review_reason: result.review_reason,
+            } });
         }
         if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || ''))
             throw new RequestError(415, 'Send a JSON request.');
@@ -139,7 +148,8 @@ export default async function handler(request: RegistrationRequest, response: Se
                 return send(200, { preferredName: preference.value });
             }
 
-            const application = await student.from('registration_applications').select('document_path')
+            // Keep the storage path server-side after the student-scoped approval check.
+            const application = await database.from('registration_applications').select('document_path')
                 .eq('auth_user_id', user.id).eq('status', 'approved').maybeSingle();
             if (application.error) throw new RequestError(503, 'Your registration document could not be loaded.');
             const path = application.data?.document_path;

@@ -32,3 +32,6 @@ __pycache__/
 supabase/.temp/
 output/registration/
 .vercel
+/docs/database/live-schema-catalog.csv
+/docs/database/live-migration-history.csv
+/docs/database/live-schema-catalog-preflight.csv

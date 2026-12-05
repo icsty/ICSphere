@@ -646,6 +646,16 @@ dialog::backdrop { background: var(--overlay); }
 .registration-identity dt { font-size: var(--text-caption); color: var(--muted-foreground); margin-bottom: var(--space-1); }
 .registration-identity dd { margin: 0; overflow-wrap: anywhere; }
 .registration-name-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-6); }
+.registration-name-grid > label > :is(select, textarea) { min-height: 40px; padding: var(--space-2) var(--space-3); border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--surface); color: var(--foreground); }
+.registration-name-grid > label > textarea { resize: vertical; }
+.profile-avatar { overflow: hidden; }
+.profile-avatar > img { width: 100%; height: 100%; object-fit: cover; }
+.profile-photo-controls { margin-top: var(--space-2); }
+.profile-photo-controls label { display: grid; gap: var(--space-2); margin-block: var(--space-2); }
+.profile-photo { max-width: min(12rem, 42%); min-width: 0; }
+.profile-photo-controls input { max-width: 100%; }
+.dashboard-upcoming > ul { display: grid; gap: var(--space-3); margin-block: var(--space-3); }
+.dashboard-upcoming .badge { margin-inline-start: var(--space-2); }
 .registration-name-grid > label, .registration-reason, .registration-review-toolbar label { position: relative; display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--text-label); min-width: 0; }
 .registration-panel input:not([type="checkbox"]), .registration-panel textarea { width: 100%; }
 .registration-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); margin-top: var(--space-8); padding-top: var(--space-6); border-top: 1px solid var(--border); }
@@ -813,50 +823,4 @@ dialog::backdrop { background: var(--overlay); }
   .registration-screen-heading, .registration-progress { margin-block-end: var(--space-6); }
   .registration-progress-list { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); padding-block: var(--space-2); }
   .registration-progress-list li { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-3); }
-}
-
-/* Academic Resource Download Button */
-.resource-action-wrapper {
-  margin-top: 14px;
-}
-
-.resource-download-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  padding: 10px 16px;
-  border-radius: 9px;
-  background: #2563eb;
-  color: #ffffff !important;
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none !important;
-  border: 1px solid #3b82f6;
-  cursor: pointer;
-  transition:
-    background 180ms ease,
-    transform 180ms ease,
-    box-shadow 180ms ease;
-}
-
-.resource-download-button:hover {
-  background: #1d4ed8;
-  transform: translateY(-2px);
-  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.3);
-}
-
-.resource-download-button:active {
-  transform: translateY(0) scale(0.97);
-  box-shadow: none;
-}
-
-.resource-download-button:focus-visible {
-  outline: 3px solid #93c5fd;
-  outline-offset: 3px;
-}
-
-.resource-unavailable {
-  color: #ef9a9a;
-  font-size: 12px;
 }

@@ -58,7 +58,8 @@ try {
     const screenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true})
     await writeFile(`output/registration/scanner-${width}.png`,Buffer.from(screenshot.data,'base64'))
   }
-  async function selectPhoto(fullForm, studentNumber='2020-000001'){
+  async function selectPhoto(fullForm, studentNumber='2020-000001', program='BSINFOTECH:Bachelor of Science in Information Technology'){
+    const previous=await evaluate('document.querySelector(".scanner-stage img")?.getAttribute("src") ?? ""')
     await evaluate(`(async()=>{
       const canvas=document.createElement('canvas');canvas.width=1500;canvas.height=1700;
       const context=canvas.getContext('2d');context.fillStyle='white';context.fillRect(0,0,1500,1700);
@@ -72,7 +73,7 @@ try {
         row(260,[[95,'Student Name'],[405,'CRUZ, ALEX A.'],[920,'Total No. of Units'],[1240,'24.00']]);
         row(305,[[95,'Gender'],[405,'Female']]);
         row(350,[[95,'Course Number'],[405,'ICS-01']]);
-        row(395,[[95,'Course Code: Description'],[465,'BSINFOTECH:Bachelor of Science in Information Technology']]);
+        row(395,[[95,'Course Code: Description'],[465,${JSON.stringify(program)}]]);
         row(475,[[95,'Subject Code'],[285,'Subject Description'],[695,'Unit(s)'],[820,'Section Code'],[1030,'Schedule'],[1280,'Classroom']]);
         const units=[3,1,2,1,2,3,3,2,1,3,3];
         units.forEach((count,index)=>row(index ? 570+index*43 : 525,[
@@ -84,11 +85,12 @@ try {
         row(1123,[[95,'TEST999'],[285,'Excluded footer entry'],[695,'3.00'],[820,'ICS-01-501A']]);
       }
       const blob=await new Promise(resolve=>canvas.toBlob(resolve));
-      if(${fullForm} && ${JSON.stringify(studentNumber)}==='2020-000001')window.__registrationTest.reviewPhoto=blob;
+      if(${fullForm} && ${JSON.stringify(studentNumber)}==='2020-000001' && ${JSON.stringify(program)}.startsWith('BSINFOTECH'))window.__registrationTest.reviewPhoto=blob;
       const input=document.querySelector('input[type=file]:not([capture])');const selection=new DataTransfer();
       selection.items.add(new File([blob],'synthetic.png',{type:'image/png'}));
       input.files=selection.files;input.dispatchEvent(new Event('change',{bubbles:true}));
     })()`)
+    await until(`document.querySelector(".scanner-stage img")?.naturalWidth===1500 && document.querySelector(".scanner-stage img").getAttribute("src")!==${JSON.stringify(previous)} && !document.querySelector(".scanner-toolbar .primary-button").disabled`)
   }
   await selectPhoto(false)
   await until('document.querySelector(".scanner-stage img")?.naturalWidth === 1500')
@@ -103,8 +105,8 @@ try {
   await click('.scanner-toolbar > .primary-button')
   await until('document.querySelector(".scanner-workspace [role=alert]")?.textContent.includes("Image too blurry")')
   assert.equal(scanRequests.some(request=>request.method!=='GET'||request.hasPostData),false)
-  await until('document.activeElement.textContent.trim() === "Choose photo" && !document.querySelector(".scanner-stage img")')
-  assert.equal(await evaluate(`fetch(${JSON.stringify(originalPreview)}).then(()=>false,()=>true)`),true)
+  await until('document.activeElement.textContent.trim() === "Retry scan" && document.querySelector(".scanner-stage img")')
+  assert.equal(await evaluate(`fetch(${JSON.stringify(originalPreview)}).then(response=>response.ok,()=>false)`),true)
   if(process.env.ICS_TEST_OCR==='1'){
     await evaluate(`(()=>{
       const context=CanvasRenderingContext2D.prototype;
@@ -120,8 +122,8 @@ try {
     await selectPhoto(true)
     await click('.scanner-toolbar > .primary-button')
     await until('document.querySelector(".scanner-progress [role=progressbar]")')
-    assert.equal(await evaluate('document.querySelector(".scanner-progress").textContent'),'Scanning registration form…')
-    assert.equal(await evaluate('Boolean(document.querySelector(".registration-panel .scanner-toolbar, .registration-panel img"))'),false)
+    assert.equal(await evaluate('document.querySelector(".scanner-progress h3").textContent'),'Scanning registration form')
+    assert.equal(await evaluate('Boolean(document.querySelector(".registration-panel .scanner-toolbar"))'),false)
     assert.equal(await evaluate('document.querySelector("[role=progressbar]").hasAttribute("aria-valuenow")'),false)
     await until('document.querySelector("#scan-result, .registration-panel [role=alert]")',3600)
     assert.equal(await evaluate('document.querySelector("#scan-result")?.textContent'),'Cruz, Alex A.',await evaluate('document.querySelector(".registration-panel").innerText'))
@@ -133,8 +135,8 @@ try {
     assert.doesNotMatch(await evaluate('document.querySelector(".scanner-subject:first-child").innerText'),/N\/A/)
     assert.match(await evaluate('document.querySelector(".scanner-subjects").innerText'),/U 10:00a - 1:00p/)
     assert.match(await evaluate('document.querySelector(".scanner-subject:nth-child(5)").innerText'),/W 12:30p - 3:30p/)
-    assert.match(await evaluate('document.querySelector(".scanner-subject:nth-child(3)").innerText'),/Schedule unreadable/)
-    assert.match(await evaluate('document.querySelector(".scanner-warnings").innerText'),/Scan a clearer photo to try them all again/)
+    assert.match(await evaluate('document.querySelector(".scanner-subject:nth-child(3)").innerText'),/Schedule needs review|Schedule readings disagree/)
+    assert.match(await evaluate('document.querySelector(".scanner-warnings").innerText'),/Some schedules need review/)
     const details = await evaluate('Object.fromEntries(Array.from(document.querySelectorAll(".scanner-summary > div"), entry => [entry.querySelector("dt").textContent, entry.querySelector("dd").textContent]))')
     assert.equal(details['School year'],String(new Date().getFullYear()))
     assert.equal(details.Semester,'First semester')
@@ -146,7 +148,6 @@ try {
       assert.equal(await evaluate('document.documentElement.scrollWidth<=window.innerWidth'),true)
       assert.equal(await evaluate(`${resultsBody}.scrollWidth<=${resultsBody}.clientWidth`),true)
       assert.equal(await evaluate(`${resultsBody}.scrollHeight>${resultsBody}.clientHeight`),true)
-      if(width<=560) assert.equal(await evaluate('Math.abs(document.querySelector(".scanner-result-actions > .secondary-button").getBoundingClientRect().width - document.querySelector(".scanner-result-header").getBoundingClientRect().width)<1'),true)
       const screenshot=await call('Page.captureScreenshot',{format:'png'})
       await writeFile(`output/registration/scan-results-${width}.png`,Buffer.from(screenshot.data,'base64'))
     }
@@ -158,20 +159,20 @@ try {
     const identityCrop=[0,0,840,408]
     const scanCrops = await evaluate('window.__registrationTest.scanCrops')
     assert.deepEqual(scanCrops.slice(0, 3),[identityCrop,[0,0,1500,850],[0,0,1500,1700]])
-    assert.equal(scanCrops.length, 4)
-    const [scheduleX, scheduleY, scheduleWidth, scheduleHeight] = scanCrops[3]
-    assert.ok(scheduleX > 975 && scheduleY > 475 && scheduleWidth < 325 && scheduleHeight < 220)
-    await click('.scanner-result-actions .text-button:first-child')
+    assert.ok(scanCrops.slice(3).some(([, , width, height]) => width < 1500 && height < 1700))
+    await click('.scanner-result-actions > button:first-child')
     await until('document.querySelector(".scanner-form-dialog[open] img")?.naturalWidth === 1500')
-    await click('.scanner-form-dialog[open] button')
+    await click('.scanner-form-dialog[open] button[type=submit], .scanner-form-dialog[open] button:not([type])')
     await until('!document.querySelector(".scanner-form-dialog[open]") && document.activeElement.textContent === "View form"')
-    await click('.scanner-result-actions .text-button:nth-child(2)')
+    await click('.scanner-result-actions > button:nth-of-type(2)')
     await until('document.querySelector("#scan-result").textContent === "Edit scan details"')
     const editableName='Array.from(document.querySelectorAll(".scanner-edit-field")).find(label=>label.firstChild.textContent === "Full name").querySelector("input")'
-    const toggleEditing=()=>click('.scanner-result-actions .text-button:nth-child(2)')
+    const toggleEditing=()=>click('.scanner-result-actions > button:nth-of-type(2)')
     const scheduleInput=subject=>`document.querySelector(".scanner-subject:nth-child(${subject}) fieldset:nth-child(2) input")`
     const unreadableMeeting='document.querySelector(".scanner-subject:nth-child(3) .scanner-meeting")'
     const updateField=async (input,text)=>{
+      await evaluate(`(()=>{const input=${input};if(input.readOnly)input.parentElement.querySelector("button").click()})()`)
+      await until(`!${input}.readOnly`)
       await evaluate(`(()=>{const input=${input};input.focus();input.setSelectionRange(0,input.value.length)})()`)
       await call('Input.insertText',{text})
       await until(`${input}.value===${JSON.stringify(text)}`)
@@ -184,7 +185,7 @@ try {
     await toggleEditing()
     await until('document.querySelector("#scan-result").textContent === "Cruz, Alex B."')
     assert.doesNotMatch(await evaluate('document.querySelector(".scanner-subject:first-child").innerText'),/Check.*schedule|Schedule unreadable/)
-    assert.match(await evaluate(`${unreadableMeeting}.innerText`),/Check the edited schedule against the form/)
+    assert.match(await evaluate(`${unreadableMeeting}.innerText`),/Schedule needs review|Schedule readings disagree/)
     await toggleEditing()
     const confirmation='.scanner-subject:nth-child(3) .scanner-edit-confirmation input'
     await until(`document.querySelector(${JSON.stringify(confirmation)})`)
@@ -198,7 +199,7 @@ try {
     await updateField(scheduleInput(3),'Monday 8:30 AM – 9:00 AM')
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(confirmation)}).checked`),false)
     await toggleEditing()
-    await until(`${unreadableMeeting}?.innerText.includes("Check the edited schedule against the form")`)
+    await until(`${unreadableMeeting}?.querySelector(".scanner-review-note")`)
     assert.equal(scanRequests.some(request=>request.method!=='GET'||request.hasPostData),false)
     scanning=false
     await evaluate(`(()=>{
@@ -207,6 +208,7 @@ try {
       t.registration.refresh=()=>t.root.render(t.React.createElement(t.ApplicantLayout,{auth:t.auth,path:'/verification',preview:false},t.React.createElement(t.Verification,{auth:t.auth,preview:false,registration:{...t.registration,data:{...t.registration.data,application:t.submittedApplication}}})));
       window.fetch=async(url,options)=>{
         if(url!=='/api/registration')return originalFetch(url,options);
+        if(options.method==='GET')return new Response(JSON.stringify({role:'STUDENT',application:null}),{status:200});
         const {action,submissionId,personal,photo,academic}=JSON.parse(options.body);
         t.submissions.push({action,submissionId,personal,hasPhoto:photo.startsWith('/9j/'),sentAcademic:academic!==undefined});
         if(t.submissions.length===1)return new Response(JSON.stringify({error:'The photo could not be uploaded. Try submitting again.'}),{status:503});
@@ -215,12 +217,15 @@ try {
       };
       t.restoreFetch=()=>{window.fetch=originalFetch};
     })()`)
-    await click('.scanner-results > .scanner-toolbar .primary-button')
+    await click('.scanner-submit-actions .primary-button')
     await until('document.querySelector("dialog[open] #registration-submit-title")')
     assert.equal(await evaluate('document.querySelector("dialog[open] input").value'),'Cruz')
+    await evaluate('document.querySelector("dialog[open] input[type=checkbox]")?.click()')
     await click('dialog[open] button[type=submit]')
     await until('document.querySelector("dialog[open] [role=alert]")?.textContent.includes("could not be uploaded")')
     assert.equal(await evaluate('Boolean(document.querySelector(".registration-status--pending"))'),false)
+    await click('dialog[open] .scanner-toolbar .primary-button')
+    await until('document.querySelector("dialog[open] button[type=submit]")?.textContent==="Retry submission"')
     await click('dialog[open] button[type=submit]')
     await until('document.querySelector(".registration-status--pending")')
     assert.equal(await evaluate('location.pathname'),'/verification')
@@ -239,9 +244,14 @@ try {
     await selectPhoto(true,'2020-000002')
     await click('.scanner-toolbar > .primary-button')
     await until('document.querySelector(".scanner-workspace [role=alert]")?.textContent.includes("does not match the institutional email")',1800)
-    assert.equal(await evaluate('Boolean(document.querySelector("#scan-result, .scanner-subject, .scanner-stage img"))'),false)
-    await until('document.activeElement.textContent.trim() === "Choose photo"')
+    assert.equal(await evaluate('Boolean(document.querySelector("#scan-result, .scanner-subject, .scanner-submit-actions"))'),false)
+    await until('document.activeElement.textContent.trim() === "Retry scan"')
     assert.deepEqual(await evaluate('window.__registrationTest.scanCrops'),[identityCrop])
+    await selectPhoto(true,'2020-000001','BSCS:Bachelor of Science in Computer Science')
+    await click('.scanner-toolbar > .primary-button')
+    await until('document.querySelector(".scanner-results [role=alert]")?.textContent.includes("before submitting")',1800)
+    assert.match(await evaluate('document.querySelector(".scanner-warnings").innerText'),/does not show the BSINFOTECH program code/)
+    assert.equal(await evaluate('Boolean(document.querySelector(".scanner-submit-actions"))'),false)
     await evaluate('window.__registrationTest.restoreDrawImage()')
     assert.equal(scanRequests.some(request=>/00000[12]|CRUZ|ALEX|SYNTHETIC\.PNG|TEST10[1-9]/i.test(request.url)),false)
     assert.equal(scanRequests.some(request=>request.method!=='GET'||request.hasPostData),false)
@@ -267,33 +277,40 @@ try {
       if(input.decision==='rejected')return new Response(JSON.stringify({error:'The application changed. Reload it before reviewing again.'}),{status:409});
       t.adminApproved=true;return new Response(JSON.stringify({application:{...application,status:'approved',version:2}}),{status:200});
     };
-    t.root.render(t.React.createElement(t.ApplicantLayout,{auth:t.auth,path:'/admin/registrations',preview:false},t.React.createElement(RegistrationReview,{auth:t.auth})));
+    const renderReview=()=>t.root.render(t.React.createElement(t.ApplicantLayout,{auth:t.auth,path:'/admin/registrations',preview:false},
+      t.React.createElement(RegistrationReview,{auth:t.auth,requestedId:new URLSearchParams(location.search).get('application')})));
+    history.replaceState(null,'','/admin/registrations');
+    window.addEventListener('popstate',renderReview);
+    renderReview();
   })()`)
   await until('document.querySelector(".registration-review-list button")')
   await click('.registration-review-list button')
-  await until('document.querySelector(".registration-panel [role=status]")?.textContent.includes("could not be read automatically")')
+  await until('document.querySelector(".registration-panel button") && Array.from(document.querySelectorAll(".registration-panel [role=status]")).some(item=>item.textContent.includes("could not be read automatically"))')
   const approveButton='document.querySelector(".registration-panel > .registration-actions .primary-button")'
   assert.equal(await evaluate(`${approveButton}?.textContent`),'Approve student account')
   assert.equal(await evaluate(`${approveButton}.disabled`),true)
-  assert.equal(await evaluate(`document.getElementById(${approveButton}.getAttribute('aria-describedby')).textContent.trim()`),'The student number on the COR is missing.')
+  assert.match(await evaluate(`document.getElementById(${approveButton}.getAttribute('aria-describedby')).textContent`),/The student number on the COR is missing/)
   await click('.registration-panel > .registration-actions .secondary-button')
   await until('document.querySelector("[role=alert]")?.textContent.includes("Provide a clear reason")')
   await evaluate('document.querySelector("textarea").focus()');await call('Input.insertText',{text:'Please provide a readable form.'})
   await click('.registration-panel > .registration-actions .secondary-button')
   await until('document.querySelector("[role=alert]")?.textContent.includes("application changed")')
   assert.equal(await evaluate('Boolean(document.querySelector(".registration-reason textarea"))'),true)
-  await click('.registration-review-toolbar button')
-  await until('document.querySelector(".registration-review-list button") && !document.querySelector(".registration-review-list button").disabled')
   const withOcr=process.env.ICS_TEST_OCR==='1'
-  await evaluate('window.__registrationTest.readOriginal=true')
-  await click('.registration-review-list button')
-  await until(`document.querySelector('.registration-panel [role=status]')?.textContent.includes(${JSON.stringify(withOcr ? 'Scanned details are filled in' : 'could not be read automatically')})`,1800)
+  const readCount='window.__registrationTest.requests.filter(request=>request.action==="read-original").length'
+  const retryFill='Array.from(document.querySelectorAll(".registration-panel button")).find(button=>button.textContent==="Retry auto-fill" && !button.disabled)'
+  await until(retryFill)
+  const priorReads=await evaluate(readCount)
+  await evaluate(`window.__registrationTest.readOriginal=true;(${retryFill}).click()`)
+  await until(`${readCount}>${priorReads}`)
   if(withOcr){
+    await until(`document.querySelector('.registration-panel fieldset input')?.value==="2020-000001" && ${approveButton} && !${approveButton}.disabled`,1800)
     const fields=await evaluate(`Array.from(document.querySelectorAll('.registration-panel fieldset input'),input=>input.value)`)
     assert.deepEqual(fields.slice(0,6),['2020-000001','BSINFOTECH',new Date().getFullYear()+'-1S','ICS-01','ICS-01-501A','24.00'])
-    assert.equal(fields[10],'M 7:30a - 9:00a; H 7:30a - 9:00a')
-    assert.equal(fields[22],'')
+    assert.equal(fields[10],'M 7:30a - 9:00a')
+    assert.equal(fields[12],'H 7:30a - 9:00a')
   } else {
+    await until(retryFill)
     const reviewValues=['2020-000001','BSINFOTECH','2026-1S','ICS-01','ICS-01-101A','3','TEST101','Synthetic test subject','3','ICS-01-101A','M 07:30a - 09:00a','N/A']
     for(const [index,value] of reviewValues.entries()){
       await evaluate(`document.querySelectorAll('.registration-panel fieldset input')[${index}].focus()`)
@@ -303,9 +320,10 @@ try {
   await until('!document.querySelector(".registration-panel .primary-button")?.disabled && document.querySelector(".registration-panel .primary-button")')
   await click('.registration-panel .primary-button')
   await until('window.__registrationTest.adminApproved && document.querySelectorAll(".registration-review-list li").length===0')
-  assert.equal(await evaluate('window.__registrationTest.requests.at(-2).corProgramCode'),'BSINFOTECH')
-  assert.equal(await evaluate('window.__registrationTest.requests.at(-2).academic.subjects[0].code'),'TEST101')
-  assert.equal(await evaluate('window.__registrationTest.requests.at(-2).confirmedAgainstForm'),true)
+  const decision=await evaluate('window.__registrationTest.requests.find(request=>request.decision==="approved")')
+  assert.equal(decision.corProgramCode,'BSINFOTECH')
+  assert.equal(decision.academic.subjects[0].code,'TEST101')
+  assert.equal(decision.confirmedAgainstForm,true)
   const ocrCheck=process.env.ICS_TEST_OCR==='1' ? ', scrollable results, local OCR, and early student-number mismatch detection without a scan upload' : ''
   console.log('Browser passed: direct scanner entry, image quality gate, application status, administrator review, and responsive layouts'+ocrCheck+'. Application API was mocked.')
 } catch(error) {

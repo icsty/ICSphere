@@ -1,6 +1,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createClient } from '@supabase/supabase-js'
+import { httpsLink, RequestError } from '../server/request.ts'
 
 export const config = { maxDuration: 30 }
 
@@ -11,16 +12,8 @@ type AnnouncementRequest = IncomingMessage & {
 type Priority = 'regular' | 'important' | 'urgent'
 type Status = 'draft' | 'published'
 
-class RequestError extends Error {
-  status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
-
 const projectUrl = 'https://crzgazzspwarsbjvtfsl.supabase.co'
+const columns = 'id,title,message,priority,status,created_at,updated_at,published_at,external_url,attachment_resource_id'
 
 async function readBody(
   request: AnnouncementRequest,
@@ -179,9 +172,6 @@ export default async function handler(
         if (application.error) throw new RequestError(503, 'Your registration status could not be checked.')
         if (application.data?.status !== 'approved') throw new RequestError(403, 'An approved student account is required.')
       }
-      const columns =
-  'id,title,message,priority,status,created_at,updated_at,published_at'
-
     const result = admin
   ? await database
       .from('announcements')
@@ -191,7 +181,10 @@ export default async function handler(
       .from('announcements')
       .select(columns)
       .eq('status', 'published')
-      .order('published_at', { ascending: false })
+      .or(`published_at.is.null,published_at.lte.${new Date().toISOString()}`)
+      .order('priority_rank', { ascending: false })
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
 
       if (result.error) {
         throw new RequestError(
@@ -218,6 +211,14 @@ export default async function handler(
 
     const input = await readBody(request)
 
+    if (input.action === 'revisions') {
+      if (!validId(input.id)) throw new RequestError(400, 'Choose a valid announcement.')
+      const history = await database.from('announcement_revisions').select('snapshot,recorded_at')
+        .eq('announcement_id', input.id).order('id', { ascending: false }).limit(30)
+      if (history.error) throw new RequestError(503, 'Revision history could not be loaded.')
+      return send(200, { revisions: history.data })
+    }
+
     if (input.action === 'create' || input.action === 'update') {
       const title =
         typeof input.title === 'string' ? input.title.trim() : ''
@@ -239,24 +240,31 @@ export default async function handler(
         )
       }
 
-      const publishedAt =
-        input.status === 'published'
-          ? new Date().toISOString()
-          : null
+      const attachment = input.attachment_resource_id || null
+      if (attachment !== null) {
+        if (!validId(attachment)) throw new RequestError(400, 'Choose a valid attachment.')
+        const resource = await database.from('academic_resources').select('id').eq('id', attachment)
+          .eq('status', 'published').eq('resource_type', 'file').maybeSingle()
+        if (resource.error || !resource.data) throw new RequestError(400, 'Choose a published resource file.')
+      }
+      const external = input.external_url ? httpsLink(input.external_url) : null
+      const now = new Date()
+      const scheduled = typeof input.scheduled_at === 'string' && input.scheduled_at ? new Date(input.scheduled_at) : null
+      if (scheduled && !Number.isFinite(scheduled.getTime())) throw new RequestError(400, 'Choose a valid publication date.')
+      const publication = (scheduled && scheduled > now ? scheduled : now).toISOString()
+      const details = { title, message, priority: input.priority, status: input.status,
+        external_url: external, attachment_resource_id: attachment }
 
       if (input.action === 'create') {
         const result = await database
           .from('announcements')
           .insert({
-            title,
-            message,
-            priority: input.priority,
-            status: input.status,
+            ...details,
             created_by: user.id,
-            published_at: publishedAt,
+            published_at: input.status === 'published' ? publication : null,
           })
           .select(
-            'id,title,message,priority,status,created_at,updated_at,published_at',
+            columns,
           )
           .single()
 
@@ -273,19 +281,23 @@ export default async function handler(
       if (!validId(input.id)) {
         throw new RequestError(400, 'Choose a valid announcement.')
       }
+      const current = await database.from('announcements').select('status,published_at,created_at,updated_at').eq('id', input.id).maybeSingle()
+      if (current.error) throw new RequestError(503, 'The announcement could not be checked.')
+      if (!current.data) throw new RequestError(404, 'Announcement not found.')
+      if (current.data.updated_at !== input.updated_at) throw new RequestError(409, 'The announcement changed. Reload it before saving.')
+      const old = current.data.published_at || (current.data.status === 'published' ? current.data.created_at : null)
+      const publishedAt = old && new Date(old) <= now ? old : input.status === 'published' ? publication : null
 
       const result = await database
         .from('announcements')
         .update({
-          title,
-          message,
-          priority: input.priority,
-          status: input.status,
+          ...details,
           published_at: publishedAt,
         })
         .eq('id', input.id)
+        .eq('updated_at', current.data.updated_at)
         .select(
-          'id,title,message,priority,status,created_at,updated_at,published_at',
+          columns,
         )
         .maybeSingle()
 
@@ -297,7 +309,7 @@ export default async function handler(
       }
 
       if (!result.data) {
-        throw new RequestError(404, 'Announcement not found.')
+        throw new RequestError(409, 'The announcement changed. Reload it before saving.')
       }
 
       return send(200, { announcement: result.data })
@@ -334,8 +346,6 @@ export default async function handler(
   if (error instanceof RequestError) {
     return send(error.status, { error: error.message })
   }
-
-  console.error('Announcements API error:', error)
 
   return send(503, {
     error: 'Announcements could not be processed. Please try again.',

@@ -2,6 +2,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { hasResourceFileHeader } from '../server/resourceFiles.ts';
 
 export const config = { maxDuration: 30 };
 
@@ -209,15 +210,7 @@ async function verifyUploadedFile(database: SupabaseClient<any>, path: string) {
         throw new RequestError(415, 'The uploaded document type does not match its file name.');
     }
 
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const isPdf = mime === 'application/pdf'
-        && bytes.subarray(0, 5).toString('ascii') === '%PDF-';
-    const isOle = ['application/msword', 'application/vnd.ms-powerpoint', 'application/vnd.ms-excel'].includes(mime)
-        && bytes.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
-    const isOfficeOpenXml = ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'].includes(mime)
-        && bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
-
-    if (!isPdf && !isOle && !isOfficeOpenXml) {
+    if (!(await hasResourceFileHeader(file, expected.extension))) {
         throw new RequestError(415, 'The uploaded file does not appear to be a valid supported document.');
     }
 }
